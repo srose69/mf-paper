@@ -1,0 +1,12 @@
+\begin{tabular}{l rr rr rr rr r}
+\toprule
+ & \multicolumn{2}{c}{input $n$} & \multicolumn{2}{c}{gate output} & \multicolumn{2}{c}{SwiGLU product} & \multicolumn{2}{c}{down output} & peak \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}\cmidrule(lr){8-9}
+Input & kurt. & max & kurt. & max & kurt. & max & kurt. & max & share \\
+\midrule
+white & 0.1 & 5 & 2.4 & 12 & 32.9 & 46 & 1.0 & 14 & 0.03 \\
+chan & 26.4 & 31 & 2.2 & 13 & 27.7 & 35 & 1.0 & 13 & 0.85 \\
+massive & 31.8 & 31 & 2.2 & 13 & 27.8 & 35 & 1.0 & 13 & 0.85 \\
+worst & 102.1 & 25 & 2.8 & 12 & 63.0 & 70 & 2.3 & 16 & 0.69 \\
+\bottomrule
+\end{tabular}

@@ -1,0 +1,14 @@
+cff-version: 1.2.0
+message: "If you use MF or BSMF, please cite the paper."
+title: "MultiFloat: Piecewise-Uniform Number Formats for Low-Precision Inference"
+authors:
+  - name: "Ivan K. (Simple Rose)"
+date-released: 2026-12-28
+type: article
+doi: 10.5281/zenodo.25727245
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.25727244
+    description: "All versions (resolves to the latest)"
+repository-code: "https://github.com/srose69/mf-paper"
+license: CC-BY-4.0

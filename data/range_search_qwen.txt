@@ -1,0 +1,17 @@
+150 matrices of 24 layers, BSMF4 block 8, mean SQNR at q = 12 (3 octaves): 23.029 dB
+range per tensor: mean gain +0.408 dB, worst matrix +0.031 dB; chosen q: 6: 1, 7: 79, 8: 45, 9: 19, 10: 4, 11: 2
+  fixed q =  3 (0.75 octaves): mean gain -1.947 dB, worst matrix -4.756 dB (layer 23 o_proj)  densities N(0,1) -1.19 GG -3.82 M1 -7.92 M2 -8.34
+  fixed q =  4 (1.00 octaves): mean gain -0.903 dB, worst matrix -3.383 dB (layer 23 k_proj)  densities N(0,1) -0.21 GG -2.46 M1 -6.55 M2 -7.18
+  fixed q =  5 (1.25 octaves): mean gain -0.208 dB, worst matrix -2.217 dB (layer 19 v_proj)  densities N(0,1) +0.35 GG -1.33 M1 -5.21 M2 -6.01
+  fixed q =  6 (1.50 octaves): mean gain +0.181 dB, worst matrix -1.361 dB (layer 19 v_proj)  densities N(0,1) +0.56 GG -0.50 M1 -3.92 M2 -4.83
+  fixed q =  7 (1.75 octaves): mean gain +0.350 dB, worst matrix -0.710 dB (layer 19 v_proj)  densities N(0,1) +0.57 GG +0.01 M1 -2.70 M2 -3.63
+  fixed q =  8 (2.00 octaves): mean gain +0.368 dB, worst matrix -0.318 dB (layer 19 v_proj)  densities N(0,1) +0.49 GG +0.22 M1 -1.71 M2 -2.58
+  fixed q =  9 (2.25 octaves): mean gain +0.328 dB, worst matrix -0.085 dB (layer 19 v_proj)  densities N(0,1) +0.39 GG +0.28 M1 -0.95 M2 -1.67
+  fixed q = 10 (2.50 octaves): mean gain +0.230 dB, worst matrix +0.019 dB (layer 19 v_proj)  densities N(0,1) +0.26 GG +0.22 M1 -0.41 M2 -0.89
+  fixed q = 11 (2.75 octaves): mean gain +0.123 dB, worst matrix +0.031 dB (layer 19 v_proj)  densities N(0,1) +0.14 GG +0.12 M1 -0.11 M2 -0.34
+  fixed q = 12 (3.00 octaves): mean gain +0.000 dB, worst matrix +0.000 dB (layer 0 in_proj_qkv)  densities N(0,1) +0.00 GG +0.00 M1 +0.00 M2 +0.00
+  fixed q = 13 (3.25 octaves): mean gain -0.101 dB, worst matrix -0.116 dB (layer 11 k_proj)  densities N(0,1) -0.10 GG -0.11 M1 +0.02 M2 +0.21
+  fixed q = 14 (3.50 octaves): mean gain -0.178 dB, worst matrix -0.195 dB (layer 11 k_proj)  densities N(0,1) -0.18 GG -0.19 M1 -0.01 M2 +0.33
+  fixed q = 15 (3.75 octaves): mean gain -0.252 dB, worst matrix -0.268 dB (layer 6 up_proj)  densities N(0,1) -0.25 GG -0.27 M1 -0.05 M2 +0.39
+  fixed q = 16 (4.00 octaves): mean gain -0.343 dB, worst matrix -0.362 dB (layer 4 in_proj_z)  densities N(0,1) -0.35 GG -0.36 M1 -0.11 M2 +0.41
+best fixed range: q = 9; densities choose q N(0,1) 7, GG 9, M1 13, M2 16; per-tensor gain on the densities N(0,1) +0.57, GG +0.28, M1 +0.02, M2 +0.41

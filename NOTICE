@@ -1,0 +1,7 @@
+MultiFloat: Piecewise-Uniform Number Formats for Low-Precision Inference (paper, data and scripts)
+Copyright 2026 Ivan K. (Simple Rose)
+
+This product includes software developed by Ivan K. (Simple Rose).
+
+The Python implementation of the llama.cpp quantizers Q4_K and Q8_K (scripts/ggml_quants.py) follows the
+algorithms of llama.cpp / ggml (https://github.com/ggml-org/llama.cpp, MIT License, Copyright (c) 2023-2026 The ggml authors).

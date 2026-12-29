@@ -1,0 +1,604 @@
+% SPDX-License-Identifier: CC-BY-4.0
+% Copyright 2026 Ivan K. (Simple Rose)
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=1.05in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs,array}
+\usepackage{graphicx,xcolor}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{microtype}
+\usepackage{placeins}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\usepackage[capitalise,noabbrev]{cleveref}
+\setlist{nosep,leftmargin=1.4em}
+\setlength{\parskip}{0.35em}
+\setlength{\parindent}{1.2em}
+\setlength{\emergencystretch}{3em}
+% page breaks: no widows or orphans, no break inside a paragraph, a heading stays with its text, floats stay in their section
+\clubpenalty=10000 \widowpenalty=10000 \displaywidowpenalty=10000 \interlinepenalty=2500
+\predisplaypenalty=10000 \raggedbottom
+\usepackage{needspace}
+\renewcommand{\topfraction}{0.9}\renewcommand{\bottomfraction}{0.9}\renewcommand{\textfraction}{0.08}\renewcommand{\floatpagefraction}{0.75}
+
+\newtheorem{proposition}{Proposition}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\newcommand{\Kmax}{K_{\max}}
+\newcommand{\dB}{\,\mathrm{dB}}
+\newcommand{\restag}{qwen}   % tag of the evaluated tensor set: scripts/make_results.py <tag> ...
+\input{tables/numbers_\restag}   % numbers of the block-scaled evaluation (make_results.py)
+\input{tables/figvals_\restag}    % distance to the reference, scale statistics (make_figs.py)
+\input{tables/textvals_\restag}   % numbers of the formats without block scales (mk_text.py)
+\input{tables/statvals_\restag}  % statistics of the evaluated tensors (layer_stats.py)
+\input{tables/ggmlvals_\restag}  % llama.cpp weight formats (main_ggml.py)
+\input{tables/swivals_\restag}  % SwiGLU chain of one layer (mk_swiglu.py)
+\input{tables/qsearch}            % step-table search (q_search4.py)
+\input{tables/rangevals}          % range of the relative code (range_search.py)
+\input{tables/kernvals}           % kernel throughput (mk_bench_tex.py)
+
+\title{\textbf{MultiFloat: Piecewise-Uniform Number Formats\\ for Low-Precision Inference}}
+\author{Ivan K.\ (Simple Rose)\thanks{Library: \url{https://github.com/srose69/mf}; paper source, data and scripts:\newline\url{https://github.com/srose69/mf-paper}. The paper describes the behaviour of the archived code (commit \texttt{b0b124e} of \texttt{srose69/mf}, tag \texttt{v1.0}); the current implementation and its fixes are in the library. This version: \href{https://doi.org/10.5281/zenodo.25727245}{doi:10.5281/zenodo.25727245}.}}
+\date{28 December 2026, revised 29 December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}\noindent
+Low-precision inference stores the weights of a neural network in 4 to 8 bits and rescales small blocks of them. This paper proposes MultiFloat (MF), a family of 4-, 6-, 8- and 16-bit number formats in which a code is a position on an integer grid: the grid is cut into equal ranges, each range has a constant step, and every value is an integer times one power of two. A dot product is then an exact integer sum that is rounded once, at the end.
+
+Weights get a two-level integer block scale (BSMF). Activations are MF8 with one static scale, or with one scale byte per block of 32 values (MF8-A); the result is rounded once to MF16.
+
+On one decoder layer of Qwen3.5-0.8B, BSMF4 reconstructs the weights with an error of $\reBSMFfourEight\,\%$ of their norm at \bBSMFfourEight\ bits per weight. Its mean squared error is $\xNVFPfour\times$ lower than that of NVFP4 and $\xQfourK\times$ lower than that of \texttt{Q4\_K} of llama.cpp at the same size. With blocks of 16 (\bBSMFfourSixteen\ bits) it is $\xMXFPfour\times$ lower than that of MXFP4 at the same size. At 6 and 8 bits (blocks of 16) it is $\xMXFPsix\times$ and $\xMXFPeight\times$ lower than that of MXFP6 and MXFP8. Against an idealized quantizer with a free float scale per block and an optimal grid, the element grid of BSMF loses at most $\grdBSMFmax\dB$; the rest of the loss is the coarseness of the block scale.
+
+For activations, MF8-A is $\dAvsQO\dB$ better than the \texttt{Q8\_1} activations of llama.cpp when some channels have outliers and $\dAvsQIabs\dB$ worse when they do not, with 0.75 bit less per value; a static scale fails on outliers. In the SwiGLU chain of one layer, whose inputs are derived from the tensors of the layer, a dynamic scale keeps BSMF8 at $\swEightAWorstDown\dB$ at the output where a static scale falls to $\swEightQWorstDown\dB$. Without block scales, the table-driven profile Q is within $\gqMaxEight\dB$ of the optimal 8-bit grid and above all floating-point and posit formats of the same width.
+
+The arithmetic is integer, so it maps onto integer matrix instructions (int8 inputs, int32 accumulators). The integer values of MF are also exact in FP8 and FP4, or split into two such terms, so the same sums run on FP8 and FP4 matrix units, and on a mixture of integer and floating-point units where a device has both. The kernels of this paper use \texttt{dp4a}, the integer instruction of the GPUs available for the measurements (Pascal).
+\end{abstract}
+\clearpage
+
+%% ------------------------------------------------------------------ 1
+\section{Introduction}
+The memory that holds the weights and the arithmetic that consumes them limit the inference of large neural networks. Number formats have therefore moved from 32-bit floating point through 16-bit formats and FP8~\cite{micikevicius2022,ocpofp8} to 6- and 4-bit element types that share a scale across a small block: the microscaling (MX) formats~\cite{rouhani2023,ocpmx} and NVFP4. In these designs the \emph{scale format} decides how much of a 4-bit grid is usable.
+
+MF (MultiFloat) changes the numbers themselves. The code is a list of $H$ ranges of equal size; each range is uniform, and its step comes from a rule or a table, as the step of a floating-point binade comes from the exponent. Four goals define the family:
+\begin{enumerate}
+\item[\textbf{G1}] \textbf{Lattice values.} Every finite value is $K\cdot2^{-h}$ for an integer $K$ and a format-wide $h$; arithmetic is integer arithmetic.
+\item[\textbf{G2}] \textbf{Closed-form decode.} $K$ follows from the code by a comparison, a shift and an addition; no lookup is needed.
+\item[\textbf{G3}] \textbf{Narrow multipliers.} Up to 8 bits the lattice integers are below 256 and factor as $z\cdot2^{s}$ with $z$ in a signed 8-bit multiplier.
+\item[\textbf{G4}] \textbf{One rounding.} An operation is the exact result rounded once to the nearest node, ties toward the smaller magnitude.
+\end{enumerate}
+G1 and G4 make a result independent of the order of evaluation, so it is the same on every device, thread count and kernel~\cite{demmel2013}. G2 and G3 hold for profile U (\cref{sec:grid}).
+
+BSMF puts block scales on weights, which are known before inference, so every scale is found by a search. Activations and outputs are plain MF with one static scale or, dynamically, with a scale byte per block of 32.
+
+\paragraph{Contributions.}
+(i)~The format family, its two profiles, decoding, rounding and memory layout (\cref{sec:format}).
+(ii)~Exact integer dot products with narrow multipliers and accumulator bounds (\cref{sec:arith}).
+(iii)~BSMF for weights, its encoder and byte layout; MF8-A for activations; the exact dot product with a single rounding to MF16 (\cref{sec:bsmf}).
+(iv)~Exact CPU and CUDA kernels with dynamic activation and output scales, and measurements (\cref{sec:kernels}).
+(v)~An evaluation against floating-point, posit, MX, NVFP4 and llama.cpp formats: the grids on analytic densities, BSMF on weights, W4A16, W4A8 and W8A8 layer outputs, and the SwiGLU chain of a layer with structured inputs (\cref{sec:eval}).
+
+%% ------------------------------------------------------------------ 2
+\section{Related work}
+\paragraph{Floating point and microscaling.}
+IEEE~754 and BFLOAT16 define floating-point formats with a hidden bit and special values; FP8 adds E4M3 and E5M2~\cite{micikevicius2022,ocpofp8}. The OCP microscaling specification defines MXFP4, MXFP6 and MXFP8: elements in a narrow floating-point format and one E8M0 scale per block of 32~\cite{ocpmx,rouhani2023}. NVFP4 uses E2M1 elements in blocks of 16, an E4M3 block scale and an FP32 tensor scale~\cite{nvfp4,nvfp4train}. llama.cpp stores blocks with FP16 scales and, in the K-quants, 6-bit scales and minimums of sub-blocks~\cite{ggml}. These formats move range into the scale, so the element grid only has to cover a normalized block. NF4 places 16 levels at the quantiles of a normal distribution, and is a lookup table~\cite{dettmers2023}. Posits~\cite{gustafson2017} replace the fixed split between exponent and fraction by a variable-length regime: relative spacing is finest near one and grows toward both ends of a range that depends on the exponent size $es$.
+
+\paragraph{Exact accumulation.}
+Exact long accumulators are classical~\cite{kulisch2013} and appear as the quire of posits~\cite{gustafson2017}; the lattice integers of MF are narrow, so the accumulator is short (\cref{tab:accum}).
+
+%% ------------------------------------------------------------------ 3
+\section{The MF formats}\label{sec:format}
+
+\subsection{Lattice formats}
+\begin{definition}[lattice format]
+A finite set of reals $V$ is a \emph{lattice format with exponent $h$} if $V\subset2^{-h}\mathbb Z$. The \emph{lattice integer} of $v\in V$ is $K(v)=2^{h}v$.
+\end{definition}
+Every bounded floating-point format is a lattice format; the formats differ in the size of the integers. FP8 E4M3 has $h=9$ and integers up to $229\,376$, FP16 has $h=24$ and integers up to $1.1\cdot10^{12}$, and BFLOAT16 needs 261 bits. MF keeps the integers small.
+
+\subsection{Code and grid}\label{sec:grid}
+An MF code of width $w\in\{4,6,8,16\}$ is a sign bit $S$ and a magnitude index $m\in[0,2^{w-1})$. The index splits into a \emph{range} $G=\lfloor m/R\rfloor\in[0,H)$ and a \emph{position} $J=m\bmod R$, with $(H,R)$ fixed by the width (\cref{tab:layouts}). A format is given by $h$ and a table $D[0..H-1]$ of positive integers, the \emph{steps}. With $A[0]=0$ and $A[g+1]=A[g]+R\,D[g]$,
+\begin{equation}\label{eq:K}
+K(m)=A[G]+J\,D[G],\qquad X=(-1)^S\,K(m)\,2^{-h}.
+\end{equation}
+
+\begin{proposition}[grid]\label{prop:grid}
+$K(m+1)-K(m)=D[\lfloor m/R\rfloor]$ for $0\le m<HR-1$. Hence $K$ is strictly increasing, the $2^{w-1}$ magnitude codes denote distinct nodes, every non-zero node has a unique code, and $\Kmax=R\sum_gD[g]-D[H-1]$.
+\end{proposition}
+\begin{proof}
+Inside a range, $J\mapsto J+1$ adds $D[G]$. From $(G,R-1)$ to $(G+1,0)$ the difference is $A[G+1]-A[G]-(R-1)D[G]=D[G]$. Summing the steps gives $\Kmax$.
+\end{proof}
+
+\paragraph{Profile U.}
+The steps are $D[g]=1$ for $g\le H/2$ and $D[g]=2$ above. No table is stored, and the decode is
+\begin{equation}\label{eq:U}
+K(m)=m+\max(0,\;m-m_0),\qquad m_0=2^{w-2}+R.
+\end{equation}
+The lattice integer equals the code up to a knee at $m_0$ and has step two after it; $\Kmax=R(3H/2-1)-2$. \Cref{tab:layouts} lists the parameters, \cref{fig:grids} shows the nodes, and the node sets are in \cref{app:tables}.
+
+\paragraph{Profile Q.}
+Profile Q uses \cref{eq:K} with an arbitrary table $D$ of positive integers, stored in the tensor header ($H$ entries of one byte for $w\le8$, of two bytes for $w=16$; 4, 8, 16 and 64 bytes, once per tensor). The decode looks up $A[G]$ and $D[G]$. The quantizer picks the table by maximizing the SQNR over integer steps (\cref{sec:unit}), so the grid follows the data; profile U needs no table and no search. Profile U is the table $D=(1,\dots,1,2,\dots,2)$.
+
+\begin{figure}[htbp]
+\centering\includegraphics[width=\linewidth]{figs/fig_grids}
+\caption{Where the nodes lie. One row per format and one tick per non-negative node, scaled to the largest node; the linear axis is on the left, the logarithmic axis on the right, the number of codes is in parentheses. FP4, FP6 and FP8 appear with several splits of exponent and fraction bits (E$e$M$m$), posit8 with $es=0,1,2$; NF4 is a lookup table of 16 codes, of which the non-negative half is shown. MF-U is profile U; MF-Q is profile Q with the step table fitted to $N(0,1)$ and to the heavy-tailed mixture M2 (\cref{sec:unit}). A floating-point grid is dense near zero and sparse near the top. MF-U is uniform up to its knee and has twice the step above it. MF-Q puts the nodes where the density is.}\label{fig:grids}
+\end{figure}
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabular}{lrrrrrrr}
+\toprule
+Format & $w$ & values $2^w-1$ & $H$ & $R$ & knee $m_0$ & largest $\Kmax$ & $h$ \\
+\midrule
+MF4 & 4 & 15 & 4 & 2 & 6 & 8 & 1 \\
+MF6 & 6 & 63 & 8 & 4 & 20 & 42 & 3 \\
+MF8 & 8 & 255 & 16 & 8 & 72 & 182 & 5 \\
+MF16 & 16 & 65\,535 & 32 & 1024 & 17\,408 & 48\,126 & 13 \\
+\bottomrule
+\end{tabular}
+\caption{Layout parameters and profile U. $h$ fixes the unit of an unscaled tensor and is irrelevant once a scale is applied.}\label{tab:layouts}
+\end{table}
+
+\clearpage
+\subsection{Rounding, saturation and zeros}
+$\mathrm{CVT}(x)$ selects the node closest to $x$; on an exact midpoint it selects the node of smaller magnitude (RN-TZ). Rounding happens once. Finite inputs beyond the largest node saturate with their sign. Every code is a finite number: there are no infinities and no NaN. The code with $m=0$ is $\pm0$, and the sign of an exact zero sum is negative only if all terms are $-0$.
+
+\subsection{Memory layout}\label{sec:memory}
+For interchange, a tensor is a dense little-endian bit stream: element $i$ occupies bits $[iw,(i+1)w)$, and bit 0 of the stream is the least significant bit of byte 0 (the four 6-bit words $1,2,3,4$ occupy the bytes \texttt{81 30 10}). Implementations keep every row at a multiple of 16 bytes and every metadata region on a 16-byte boundary, so that rows load as 128-bit vectors: one load holds 32 elements of MF4, 21 of MF6 or 16 of MF8.
+
+%% ------------------------------------------------------------------ 4
+\section{Exact integer arithmetic}\label{sec:arith}
+
+\subsection{Dot products}
+Let $a,b$ have lattice integers $K_a,K_b$ and exponents $h_a,h_b$. The exact value of $\sum_ia_ib_i$ is the integer
+\begin{equation}\label{eq:dot}
+\mathrm{Acc}=\sum_i(\pm K_a[i])(\pm K_b[i])\quad\text{at the exponent }-h_a-h_b,
+\end{equation}
+with no bit of a partial product discarded; the destination format rounds $\mathrm{Acc}\cdot2^{-h_a-h_b}$ once. Integer addition is associative, so every partition of the sum into slices, tiles or threads yields the same accumulator, and only the final rounding is non-trivial; it sees the exact sum. Floating-point summation lacks this property, and reproducible-summation algorithms recover it at a cost~\cite{demmel2013}.
+
+\subsection{Narrow multipliers}\label{sec:narrow}
+For profile U the lattice integer is $K=z\,2^{s}$ with $s\in\{0,1\}$: $s=0$ below the knee, and above it $K$ is even and $s=1$. The product of two elements is $z_az_b\,2^{s_a+s_b}$, a small integer product and a shift by at most two. \Cref{tab:accum} lists $\max|z|$: it fits a signed 8-bit multiplier for MF4, MF6 and MF8 (the lattice integer itself fits an unsigned byte), and a 16-bit multiplier for MF16. For a table of profile Q, $z$ is obtained by removing the common power of two of $A[g]$ and $D[g]$; it can exceed 8 bits (as for the MF8-Q table fitted to M1, \cref{tab:qtables}), and an implementation may then find faster forms, for example $K$ as a multiple of a power of two plus a small integer.
+
+\begin{table}[htbp]
+\centering\small\setlength{\tabcolsep}{5pt}
+\input{tables/accum}
+\caption{Profile U. $\max|z|$ is the largest factor in $K=z2^{s}$. $B(N)=1+\lceil\log_2(N\Kmax^2+1)\rceil$ is the signed accumulator width for $N$ products, and $N_{\max}=\lfloor(2^{B-1}-1)/\Kmax^2\rfloor$ for a signed register of 32 or 64 bits.}\label{tab:accum}
+\end{table}
+
+A signed accumulator of $B(4096)$ bits, 20 to 29 bits up to MF8, is exact for dot products of length 4096. For MF16 the bound is 45 bits, and a 64-bit register is exact for $4\cdot10^{9}$ products.
+
+%% ------------------------------------------------------------------ 5
+\section{Block-scaled weights (BSMF)}\label{sec:bsmf}
+A weight tensor of $r$ rows and $c$ columns is stored as MF codes with a scale hierarchy along each row. Blocks of $b$ consecutive values share a relative scale, a row shares a row scale, and the tensor has one float32 scale $t$ and the range $q$ of the relative scales.
+
+\begin{table}[htbp]
+\centering\footnotesize
+\begin{tabular}{lll}
+\toprule
+Region & Size per tensor or row & Content \\
+\midrule
+header & 20 B (32 padded) & magic \texttt{BSMF}, $w$, $b$, $q$, rows, cols (u32), $t$ (f32) \\
+row codes & $r$ bytes & $\rho_i$ \\
+relative codes & $\lceil c/b\rceil$ nibbles per row & $\kappa_{i,j}$, low nibble first \\
+elements & $cw$ bits per row & sign and magnitude index \\
+\bottomrule
+\end{tabular}
+\caption{Byte layout of a BSMF tensor; every region and row stride is padded to 16 bytes.}\label{tab:layout}
+\end{table}
+
+\subsection{Definition}
+The value of element $k$ of row $i$, which lies in block $j=\lfloor k/b\rfloor$, is
+\begin{equation}\label{eq:bsmf}
+x_{i,k}=(-1)^{S}\;K[m]\;\cdot\;T[\kappa_{i,j}]\;\cdot\;Q[\rho_i]\;\cdot\;\frac{t}{256},
+\end{equation}
+where $K[m]$ is the MF lattice integer of the element, $\kappa_{i,j}\in[0,16)$ is the 4-bit relative code of the block, $\rho_i\in[0,256)$ is the 8-bit code of the row scale, and
+\begin{itemize}
+\item $T[\kappa]=\mathrm{round}\bigl(256\cdot2^{-q\kappa/60}\bigr)$ are sixteen integers from $256$ down over $q/4$ octaves, with one byte $q\in[1,32]$ per tensor;
+\item $Q[\rho]$ are the 256 magnitudes of an unsigned lattice with $H=32$ ranges of $R=8$ positions whose step is 1 in the first three ranges and doubles every two ranges after them ($Q[0..23]=0..23$, $Q_{\max}=753\,656$); its relative step lies between $3.2\%$ and $8.3\%$ for $Q\ge16$.
+\end{itemize}
+
+\subsection{Encoder}\label{sec:encoder}
+Let $\sigma_{i,j}=\max_{k\in\text{block}}|x_{i,k}|/\Kmax$ be the scale that puts the largest element of a block on the top node. The row scale is the smallest lattice value not below $\max_j\sigma_{i,j}$, and $t$ places the largest row scale on $Q_{\max}$.
+
+The relative code $\kappa_{i,j}$ is the one of the 16 table entries that gives the smallest squared error of the block, with elements rounded to the nearest node and ties going toward zero. A scale below $\sigma_{i,j}$ clips the largest element and lowers the error of the others; a scale above it wastes resolution, so the best code is neither always the nearest in the log domain nor always the smallest that does not clip (\cref{tab:ablate}). The search is local to the block and exists only in the encoder. The range $q\in[3,16]$ is the one with the smallest squared error of the tensor.
+
+
+\subsection{Activations and outputs}\label{sec:act}
+Activations are MF8. They are scaled in one of two ways.
+\begin{itemize}
+\item \textbf{Static.} One power-of-two scale $2^{k_x}$ per tensor, chosen on calibration data; with profile Q the step table is fitted there too. No pass over the values is needed.
+\item \textbf{Dynamic, MF8-A.} A block of 32 activations stores MF8-U codes and one scale byte. The scale is $s=\mu\,2^{\xi}$ with a 4-bit integer mantissa $\mu\in[8,15]$ and a 4-bit exponent $\xi\in[0,15]$; it is the smallest value not below $\max_k|x_k|/182$ of the block (in units of $2^{k_x-h_x}$), so nothing clips. The scale costs 8 bits per 32 values (8.25 bits per value) and needs a pass over the block before the block is stored. The static format is the case of equal scale bytes.
+\item \textbf{Dynamic, MF16-A.} The same with MF16-U elements (16.25 bits per value), for activations and outputs kept in 16 bits.
+\end{itemize}
+The output of a layer is MF16 with a static scale $2^{k_o}$, or MF16-A; its code is a function of the exact accumulator alone.
+
+\subsection{Exact dot product and output rounding}\label{sec:bsmfdot}
+Let $a$ be a weight row with codes $(\kappa_j,\rho)$ and tensor scale $t$, and $x$ an MF8-A row with lattice integers $K_x$, $h_x=5$, scales $\mu_J2^{\xi_J}$ of the blocks $J$ of 32 elements and tensor exponent $k_x$; a block $J$ contains $32/b$ weight blocks $j$. Then
+\begin{equation}\label{eq:rowdot}
+\sum_ka_kx_k=\frac{t}{256}\,Q[\rho]\,2^{k_x-h_x}\sum_J\mu_J2^{\xi_J}\sum_{j\in J}T[\kappa_j]\,d_j,\qquad d_j=\sum_{k\in j}(\pm K_a)(\pm K_x).
+\end{equation}
+The sum is all integers: an inner sum over the weight blocks of $J$, a multiplication by the 4-bit $\mu_J$ and a shift by $\xi_J\le15$. \Cref{tab:bounds} gives the bounds for rows of 4096 elements; the row sum stays below $2^{50}$ (BSMF4) and $2^{54}$ (BSMF8), and the product with $Q_a$ below $2^{69}$ and $2^{74}$.
+
+The result is rounded once to MF16. With $t=\mu_t\,2^{e}$ and a 24-bit integer $\mu_t$, the lattice integer of the output is
+\begin{equation}\label{eq:out}
+K_{\mathrm{out}}=\mathrm{Acc}\cdot Q[\rho]\cdot\mu_t\cdot2^{E},\qquad E=e+k_x-k_o,
+\end{equation}
+where the constants cancel: $-8$ from $t/256$, $-h_x=-5$ for MF8 and $+13$ for the exponent of MF16. The integer $\mathrm{Acc}\cdot Q[\rho]\cdot\mu_t$ is below $2^{98}$; the code follows by shifting it by $E$, comparing the discarded bits with one half and, above the knee of MF16, halving the distance to the knee. The conversion uses 128-bit integers only, and the output is the nearest MF16 node to the exact value.
+
+With MF16-A the outputs of a token are cut into blocks of 32 along the output features. With $P=\max|\mathrm{Acc}\cdot Q[\rho]\cdot\mu_t|$ over a block, the scale byte $c=8\xi+i$ is the smallest with $P\,2^{E+3}\le(8+i)\cdot48126\cdot2^{\xi}$, so nothing clips (zeros give $c=0$, an overflow saturates at $c=127$), and every code is the nearest MF16 node to $\mathrm{Acc}\cdot Q[\rho]\cdot\mu_t\cdot2^{E-\xi+3}/\mu$, $\mu=8+i$, an exact rounded division by an integer from 8 to 15. A code stands for $\pm K(m)\,\mu2^{\xi}\,2^{k_o-16}$, and the byte 0 gives the static format. The codes are 16-bit, one padded row per token, the scale bytes a separate padded region.
+
+\begin{table}[htbp]
+\centering\small
+\resizebox{\linewidth}{!}{\input{tables/bounds}}
+\caption{Bounds of the exact dot product of a BSMF row with an MF8-A row ($N=4096$, $T\le256$, $\mu\le15$, $\xi\le15$, $Q\le753\,656$, mantissa of $t$ below $2^{24}$). Last column: signed width of the integer that enters the output rounding.}\label{tab:bounds}
+\end{table}
+
+\subsection{Byte layout}\label{sec:layout}
+\Cref{tab:layout} gives the layout; a row of 4-bit elements is a whole number of 128-bit loads. One load of MF4 (32 elements) comes with 16 bits of relative codes for blocks of 8, four scales against two for NVFP4, and 8 bits for blocks of 16. The fixed cost is the 32-byte header and padding of at most 30 bytes per row (0.12 bit per element at 2048 columns).
+
+
+%% ------------------------------------------------------------------ kernels
+\clearpage
+\section{Kernels}\label{sec:kernels}
+A kernel computes $Y=XW^{\top}$ for BSMF weights and MF8 activations, static or MF8-A. The accumulator is exact, and the result leaves it through one rounding to MF16, with a static scale or with a scale byte per block of 32 outputs (MF16-A; \cref{sec:bsmfdot}). Every kernel is checked bit for bit against a scalar reference. The CPU kernels are in \texttt{bsmf/cpu}, the CUDA kernels in \texttt{bsmf/cuda}, and both call the same rounding routine from \texttt{bsmf/mf16.hpp}.
+
+\paragraph{Rounding to MF16.}
+The routine takes the 128-bit integer $\mathrm{Acc}\cdot Q[\rho]\cdot\mu_t$ and the exponent $E$ of \cref{eq:out}, shifts the integer exactly, compares the discarded bits with one half and, above the knee, halves the distance to it, on the host and in every GPU epilogue, without floating point. The exact 128-bit result is available as a debug output.
+
+\paragraph{MF16-A output.}
+The maximum of the 32 outputs of a block is found where the exact accumulators already are, in registers in the epilogue of the tile, so there is no second pass over the outputs and no wide intermediate tensor, as in the running maximum of FlashAttention-2~\cite{dao2024fa2}. On the CPU a work item is a group of 32 rows. In the tiled CUDA kernels (128$\times$64 and 64$\times$64 outputs) a thread keeps the larger magnitude of its rows of a block, one \texttt{shfl\_xor} and an \texttt{atomicMax} in shared memory combine the 8 warps that cover a block, and one thread per block stores the scale byte; in the GEMV kernels the lanes that own a sum do the \texttt{atomicMax} on a byte per column (the byte is monotone in the magnitude); the division by $\mu$ is an exact multiplication by $\lceil2^{25}/\mu\rceil$ on a value below $2^{21}$.
+
+\paragraph{Static and dynamic scales.}
+A static activation tensor is MF8-A with equal scale bytes ($\mu=8$, $\xi=0$, $k_x$ lowered by 3), so one kernel serves both; the scale bytes of a row, a separate region, are read in 128-bit loads.
+
+\paragraph{CPU: folded operands and MF8-A.}
+For MF4 and MF6 the relative code is folded into the weights, $a'_e=\pm K_e\,T[\kappa(e)]$ ($|a'|\le2048$ for MF4, $\le10752$ for MF6), so that $\sum_jT_jd_j$ is a plain dot product of int16 vectors, and the activations are decoded once into int16. \texttt{vpdpwssd} (AVX-VNNI; \texttt{vpmaddwd} and \texttt{vpaddd} otherwise) accumulates pairs in int32 lanes. For a static scale a lane gains at most $745\,472$ (MF4) or $3.9\cdot10^{6}$ (MF6) per step of 16 elements, so an int32 lane is exact for 2880 and 548 steps and is widened at the end of every cache block (at most 64 and 32 steps); MF8 weights use block sums of the raw lattice integers, weighted by $T_a$ and widened every 32 steps. For a dynamic scale the int32 lane sums over a block of 32 activations stay below $3.4\cdot10^{7}$ and the dot product $P$ of the block is added to an int64 accumulator as $P\cdot\mu_J2^{\xi_J}$ by two \texttt{vpmuldq}; the accumulator stays below $2^{58}$ for $K\le65\,536$, and no int32 sum runs across blocks with different scales.
+
+\paragraph{CPU: tiling.}
+A row of weights is decoded once per panel of activation columns into an L1-resident tile; the micro-kernel computes $4\times3$ outputs with twelve accumulator registers (GEMV $12\times1$ and $6\times2$), rows go to the threads by an OpenMP dynamic schedule, and shapes with $K$ not divisible by 32 use the scalar reference kernel.
+
+\paragraph{GPU: activations as two planes.}
+\texttt{dp4a} takes int8 operands, and the lattice integers of MF8 reach 182. Every activation is therefore split into two int8 planes, $K=x_0+2x_1$, with $x_0=K$ for $K\le127$ and $x_1=K/2$ for $K>127$ (those values are even); the identity holds for all 256 codes. A block sum is two \texttt{dp4a} chains, one per plane, and the MF4 codes of a word are decoded by two \texttt{prmt} instructions and one bit select (under two integer operations per element). For MF4 the weighting takes one 16-bit \texttt{XMAD} per plane, because $|d_0|\le32512$, $|d_1|\le23296$ and $T_a\mu\le3840$ fit 16 bits (blocks of 32; smaller blocks have smaller sums): the mantissa $\mu$ of the activation block is folded into the weight factor. For MF6 the sum is multiplied by $\mu$ after the weighting.
+
+\paragraph{GPU: accumulators.}
+A 64-bit accumulator per output would cost registers, so every accumulator is a double word of two 32-bit registers: for a block $J$ the integer $S_J\mu_J$ (below $2^{31}$ for MF4 and MF6 weights) is shifted by $\xi_J$ with \texttt{shl} and a funnel shift and added with carry (\texttt{add.cc}, \texttt{addc}). A 64-bit integer appears only in the reduction over the lanes of a warp and in the epilogue, where the 128-bit product with $Q_a$ is formed once per output.
+
+\paragraph{GPU: few and many vectors.}
+For $N\le8$ a warp handles 1, 2 or 4 rows with 128-bit loads of the weights, and the 32 lanes are reduced by recursive halving: at each step a lane passes the half of its values that its partner keeps, so $V$ values take $V-1$ exchanges instead of $5V$ (a shuffle costs four ordinary instructions on this architecture). For $N\ge64$ with MF4 or MF6 a block computes $128\times64$ outputs with 256 threads of $8\times4$ outputs each; $K$ goes through shared memory in tiles of 16-byte vectors $[\text{group}][\text{row}]$ without bank conflicts, and one load of the scale bytes serves a tile. The kernel uses 166 to 220 registers and does not spill, with or without MF16-A. Fewer vectors ($8<N<64$) use a tile of $64\times64$ outputs.
+
+\paragraph{Checks.}
+\begin{itemize}
+\item The CPU kernels against the scalar kernel on $113\,113$ cases (rows 1 to 130, $N$ from 1 to 420, $K$ from 1 to 65\,536 including odd $K$, tails in both dimensions, random ranges $q$, rejected headers, static and MF8-A scales, static and MF16-A outputs), with random operands and with saturated operands (every element at the top node, every relative code 0, the largest row scales, the largest scale bytes) and operands that put a block maximum exactly on the boundary of a scale byte; codes, scale bytes and the padding are identical.
+\item The CPU kernels against exact Python integers: $1\,386$ operand sets (rows up to 260), widths 4, 6 and 8, blocks 8 to 32, all scale codes including $\xi=0$ and $15$ and $\mu=8$ and $15$, mixed inside a row, random ranges $q$ and the table $T$ of every $q$; a static tensor equals MF8-A with equal scale bytes, and an MF16-A output with the byte 0 equals the static output.
+\item The rounding to MF16 against rational arithmetic (\texttt{Fraction}) on $21\,213$ values (ties, the knee, saturation, zero, both signs, extreme exponents), the rounded division by $\mu$ on $48\,253$ values (ties for every $\mu$), the scale rule on $44\,937$ values (every byte at its boundary and one unit either side, the floor at $\xi=0$, the overflow at $\xi=15$) and $480$ block encodings.
+\item The CUDA kernels against the scalar CPU kernel on a Tesla P4: $81\,541$ cases (widths 4 and 6, blocks 8, 16, 32, random ranges $q$, $N$ up to 300, rows up to 196\,608 elements, random, extreme, saturated and boundary operands, every row grouping of the GEMV kernels, static and MF16-A outputs), and $1\,604\,560$ values of the scale rule and of the rounded division on the device against the host: no difference.
+\item Mutations are caught: adding the two plane sums before the 16-bit product of the MF4 weighting, which takes their sum out of 16 bits, fails 863 CUDA cases (blocks of 32, saturated operands), replacing $\le$ by $<$ in the scale rule fails $4\,362$ CUDA cases (only those with operands on the boundary), and rounding $\mu$ down fails $1\,005$; each mutation is compiled into the device objects only.
+\end{itemize}
+
+\begin{table}[htbp]
+\centering\footnotesize
+\input{tables/bench_gpu}
+\caption{GPU kernels on a Tesla P4 (20 SMs, 192~GB/s peak, 148~GB/s measured read bandwidth), BSMF weights $M=14336$, $K=4096$, $N$ MF8-A activation vectors, MF16-A outputs. GB/s: weight bytes read per second; Gop/s counts a multiply-accumulate as two operations; GEMV kernels for $N\le8$, tiled kernels for $N>8$. The rows of BSMF are in bold, the best entry of each column is underlined.}\label{tab:benchgpu}
+\end{table}
+\begin{table}[htbp]
+\centering\footnotesize
+\input{tables/bench_cpu}
+\caption{CPU kernels, Intel Core i5-14600KF (6 performance and 8 efficiency cores, 20 threads, AVX-VNNI), BSMF weights $M=14336$, $K=4096$, MF8-A activations, MF16-A outputs. GB/s over the weight bytes (the matrices of 30 to 61~MB exceed the 24~MB L3 cache). The rows of BSMF are in bold, the best entry of each column is underlined.}\label{tab:benchcpu}
+\end{table}
+
+\Cref{tab:benchgpu,tab:benchcpu} give the measurements. With one to four activation vectors the GPU kernels read the weights at 124 to 134~GB/s at $N=1$, which is \kReadPct\,\% of the measured read bandwidth at the best block size. With many vectors the best kernel reaches \kGpuTops~Top/s at $N=512$ with MF8-A activations and MF16-A outputs, in exact arithmetic with a 128-bit result per output, and \kGpuTopsStatic~Top/s with a static activation scale. The dynamic output scale costs little in these kernels: summed over the schemes, about $3\,\%$ of the time at $N=1$ and $1\,\%$ for $N\ge64$ on the GPU, up to about $20\,\%$ in between, and under $10\,\%$ on the CPU, against the static output of the same session; the cost depends on the implementation. An MF8 activation costs two \texttt{dp4a} per four elements, so the measured \texttt{dp4a} rate of 17.7~Top/s on the P4 allows 8.8~Top/s, and weighting, shifts and tile loads take the rest. On the CPU, BSMF4 reaches \kCpuTops~Top/s with MF8-A and MF16-A and \kCpuTopsStatic~Top/s with a static activation scale.
+
+\paragraph{Matrix units.}
+The inner operation of every kernel is a dot product of small integers with an exact int32 result: the block sum $d_j$ over 8, 16 or 32 elements (one per int8 plane for MF8-A). It is the operation of an integer matrix instruction (int8 inputs, int32 accumulator, from Turing on) with the block as its reduction depth; on Pascal it is \texttt{dp4a}. The weighting by $T_a$, the scale of the activation block and the row scale are integer multiplications and shifts outside the matrix unit. The lattice integers are below $2^{8}$, so they are exact FP16 values. Those of MF4 ($0,1,\dots,6,8$) are exact E4M3 values, and all but 5 are exact E2M1 values at a power-of-two scale ($5=4+1$); those of MF6 and MF8 are E4M3 values or the sum of two (27 of the 32 values of MF6 and 44 of the 128 of MF8 are single E4M3 values), so an FP8 or FP4 operand is one or two terms. A product of two lattice integers is below $2^{16}$ and a sum of 256 of them below $2^{24}$, so a floating-point matrix unit with a 24-bit FP32 accumulator delivers the same block sums, and where integer and floating-point paths are separate units both can run at once. All measurements and checks here are on a Pascal GPU (Tesla P4, compute capability 6.1), which has \texttt{dp4a} and no matrix units; the numbers belong to this implementation and are not bounds of the format.
+
+%% ------------------------------------------------------------------ evaluation
+\clearpage
+\section{Evaluation}\label{sec:eval}
+
+\subsection{Set-up}
+\paragraph{Tensors and metric.}
+The tensors are the projection matrices of one decoder layer of Qwen3.5-0.8B~\cite{qwen35}, a model with 24 layers and hidden size 1024 (layer 11, which uses full attention): the first 1024 rows of each matrix, with columns cut to a multiple of 32. \input{tables/tensors_\restag} The error is $\mathrm{SQNR}=10\log_{10}(\|W\|_F^2/\|W-\hat W\|_F^2)$ in dB, with $\hat W$ the dequantized matrix, averaged over the \ntensors\ tensors with \nelements\ million elements.
+
+\paragraph{Statistics of the tensors.}
+\Cref{tab:stats} lists the excess kurtosis, the median and two quantiles of $|w|/\sigma$ and the maximum of every tensor. The kurtosis lies between $\kurtMin$ and $\kurtMax$ (pooled: $\kurtPooled$), and the quantiles follow a generalized Gaussian with shape $\ggBeta$ (GG, $p(x)\propto e^{-(|x|/a)^{\beta}}$, excess kurtosis 1.9). The normal density has kurtosis 0; the mixtures M1 and M2 of \cref{sec:unit} have 13 and 34, which is heavier than the tensors of this layer.
+
+\begin{table}[htbp]
+\centering\small
+\input{tables/stats_\restag}
+\caption{Weight statistics of the evaluated layer, and of the reference densities of \cref{sec:unit} (sample of $4\cdot10^{6}$): excess kurtosis, the median, 99\,\% and 99.99\,\% quantile of $|w|/\sigma$, and the maximum of $|w|/\sigma$.}\label{tab:stats}
+\end{table}
+
+\paragraph{Baselines.}
+MXFP4, MXFP6 (E2M3) and MXFP8 (E4M3) follow the OCP definition: blocks of 32 along the row; the scale is the largest power of two not above the block maximum, divided by the largest power of two of the element type ($2^{\lfloor\log_2\mathrm{amax}\rfloor-e_{\max}}$), stored as E8M0; elements round to nearest even and clamp at the maximum normal value~\cite{ocpmx}. NVFP4 uses blocks of 16, E2M1 elements, an E4M3 block scale and an FP32 tensor scale $s_{\mathrm{tensor}}=\mathrm{amax}/(6\cdot448)$; the block scale $(\mathrm{amax}_{\mathrm{block}}/6)/s_{\mathrm{tensor}}$ rounds to E4M3~\cite{nvfp4,nvfp4train}. Both are implemented from these definitions and checked in \cref{sec:impl}. Bits per element count elements and scales, including the FP32 scale of NVFP4. The OCP rule rounds the MXFP8 scale down, so the top of every block clips and MXFP8 reaches only $\vMXFPeight\dB$, below MXFP6; a scale rounded up gives $\vMXFPeightCeil\dB$ (\cref{tab:cover}). The comparisons use the rule of the specification.
+
+The formats of llama.cpp are the reference for the widely used software stack~\cite{ggml}, implemented here after its source (the quantizers of \texttt{Q4\_0}, \texttt{Q8\_0} and \texttt{Q8\_1} compute in float64 where the C code uses float32, and \texttt{Q8} rounds ties to even instead of away from zero; this moves the SQNR of \texttt{Q8\_0} by at most $0.006\dB$ and that of \texttt{Q4\_0} by less than $0.001\dB$). \texttt{Q4\_K} stores super-blocks of 256 values with eight sub-blocks of 32; every sub-block has a 6-bit scale and a 6-bit minimum under two FP16 values of the super-block (4.5 bits per weight), and the quantizer searches the scale and the minimum of every sub-block. \texttt{Q4\_0} and \texttt{Q8\_0} store blocks of 32 with an FP16 scale (4.5 and 8.5 bits). The matrix-multiplication kernels of llama.cpp on a GPU quantize the activations for all of these weight formats to \texttt{Q8\_1}: blocks of 32, an FP16 scale $d=\mathrm{amax}/127$ and int8 values $\mathrm{round}(x/d)$, 9 bits per value; the sum that \texttt{Q8\_1} carries serves the offset formats and does not change the values. The CPU kernels of \texttt{Q4\_K} use \texttt{Q8\_K} instead, with blocks of 256 and a float scale (\cref{tab:act}). Both need a pass over every block of activations before the block can be used.
+
+%% ---------------------------------------------------------------- unscaled
+\subsection{Formats without block scales}\label{sec:unit}
+The grids are first compared alone, with one power-of-two scale per tensor, on four unit-variance densities: $N(0,1)$; the generalized Gaussian GG, whose kurtosis and quantiles match the tensors of the evaluated layer (\cref{tab:stats}); and two mixtures of Laplace distributions with heavier tails (M1: weights $(0.6,0.3,0.1)$, scales $(0.5,1,2)$, excess kurtosis $13.1$; M2: scales $(0.5,1,4)$, kurtosis $34.0$). Every number of this comparison follows from the definitions of the formats and the densities, so it can be reproduced and checked without a model, and the model enters through its kurtosis and tail quantiles only. The weights of the layer confirm the order (\cref{tab:real}). The reference formats are FP4 E2M1, FP6 E2M3 and E3M2, FP8 E4M3 and E5M2, BF16 and FP16, and posits with $es=0,1,2$ at 8 bits and $es=1,2$ at 16 bits (nodes as in~\cite{gustafson2017}; a value rounds to the nearest node). The gap is the distance to the Lloyd--Max optimum of a scalar quantizer with the same number of levels (Panter--Dite above 4095 levels); no grid with that many nodes comes closer. \Cref{tab:unit} lists the results; \cref{fig:gap} shows the gaps, and \cref{fig:profile} shows what limits each grid.
+
+\begin{table}[htbp]
+\centering\small
+\resizebox{\linewidth}{!}{\input{tables/unit}}
+\caption{SQNR (dB) at the best power-of-two tensor scale and gap to the optimum with the same number of levels. Levels: distinct values, $\pm0$ counted once. $^{*}$Profile Q with the step table fitted to each density (\cref{tab:qtables}). The rows of MF and BSMF are in bold, the best entry of each group is underlined.}\label{tab:unit}
+\end{table}
+
+\begin{figure}[htbp]
+\centering\includegraphics[width=\linewidth]{figs/fig_gap}
+\caption{Distance of each format to the Lloyd--Max optimum with the same number of levels, on four densities, at the best power-of-two tensor scale (data of \cref{tab:unit}; $^{*}$ fitted step table). The markers of a format are joined by a line; a format is better the further left it lies.}\label{fig:gap}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering\includegraphics[width=\linewidth]{figs/fig_profile}
+\caption{Coarsest relative spacing of the nodes in each binade, which is the worst relative resolution at that magnitude (lower is finer). A floating-point format has constant resolution over its range and spends most codes on range. A posit tapers away from one. MF-U is uniform below its knee, so its relative spacing falls as $1/m$ and rises again above the knee, and it covers a narrow range finely. MF-Q moves the resolution to where the density is.}\label{fig:profile}
+\end{figure}
+
+\paragraph{Floating point.}
+Floating point keeps a constant relative resolution over a wide range and spends most of its codes on the range itself. E4M3 covers 5.4 decades and ends $\gpFPeightEfourMthreeN\dB$ from the optimum on $N(0,1)$, E5M2 $\gpFPeightEfiveMtwoN\dB$. BF16 has an 8-bit significand and is $\gpBFsixteenN\dB$ away, FP16 $\gpFPsixteenN\dB$.
+
+\paragraph{Posits.}
+A posit tapers: its relative spacing is finest near one, and $es$ trades resolution for range. Posit8 with $es=0$ reaches $\sqPositEightZeroN\dB$ on $N(0,1)$ and $\sqPositEightZeroMone\dB$ on M1, which is $\gpPositEightZeroN$ and $\gpPositEightZeroMone\dB$ from the optimum. With $es=1$ it is the best table-free 8-bit format on M2 ($\sqPositEightOneMtwo\dB$). At 16 bits posit16 with $es=1$ reaches $\sqPositSixteenOneN$, $\sqPositSixteenOneMone$ and $\sqPositSixteenOneMtwo\dB$, against $\sqFPsixteenN\dB$ for FP16 and $\sqBFsixteenN\dB$ for BF16.
+
+\paragraph{Profile U.}
+A nearly uniform grid spends no code on range. On $N(0,1)$ MF-U is the best table-free format at 8 and 16 bits ($\sqMFeightUN$ and $\sqMFsixteenUN\dB$), and at 4 and 6 bits it is $\dUfourN$ and $\dUsixN\dB$ below FP4 and FP6 E2M3. On GG, which matches the tensors, MF-U is $\dUfourGg\dB$ below FP4, equal to FP6 E2M3 within $\dUsixGg\dB$, and $\dUeightGgP\dB$ and $\dUsixteenGgP\dB$ below the best posit at 8 and 16 bits. Heavy tails are its limit, since one tensor scale cannot cover them: on M2, MF8-U is $\dUeightMtwoE\dB$ below E4M3 and $\dUeightMtwoP\dB$ below posit8 with $es=1$, and MF16-U is $\dUsixteenMtwoP\dB$ below posit16. Profile U is meant for use with a scale that normalizes the range of a block, which is what BSMF provides (\cref{sec:blockeval}).
+
+\paragraph{Profile Q.}
+Profile Q removes the limit by fitting the step table to the data. On the four densities MF4-Q, MF6-Q, MF8-Q and MF16-Q are within $\gqMinFour$ to $\gqMaxFour\dB$, $\gqMinSix$ to $\gqMaxSix\dB$, $\gqMinEight$ to $\gqMaxEight\dB$ and $\gqMaxSixteen\dB$ (all four densities) of the optimum, the nearest of all formats of their width. MF8-Q is above the best posit8 by $\qpEightMin$ to $\qpEightMax\dB$. The tables are in \cref{app:tables}; the table must be chosen for the data.
+
+\begin{table}[htbp]
+\centering\small
+\input{tables/real_\restag}
+\caption{SQNR of the weights of the evaluated layer, every tensor quantized with one power-of-two scale and no blocks; mean over the tensors. $^{*}$MF-Q: step table fitted to each tensor (a few bytes in its header). The last column is the distance to the optimal nodes of the tensor with the same number of levels. The rows of MF and BSMF are in bold, the best entry of each group is underlined.}\label{tab:real}
+\end{table}
+
+\begin{figure}[htbp]
+\centering\includegraphics[width=\linewidth]{figs/fig_real}
+\caption{SQNR of the weights of the evaluated layer at one power-of-two scale per tensor (data of \cref{tab:real}); the dashed line is the optimal nodes of the tensor with the same number of levels, $^{*}$ fitted step table.}\label{fig:real}
+\end{figure}
+
+\paragraph{Weights of the layer.}
+The same comparison on the layer (\cref{tab:real}, \cref{fig:real}) gives the same order. The weights are stored as BF16, on which BF16 and FP16 are exact, so only 4 to 8 bits are compared. MF-Q reaches $\rlMFfourQ$, $\rlMFsixQ$ and $\rlMFeightQ\dB$ at 4, 6 and 8 bits, which is $\rgMFfourQ$, $\rgMFsixQ$ and $\rgMFeightQ\dB$ from the optimal nodes ($\rlOptFour$, $\rlOptSix$ and $\rlOptEight\dB$), and above FP4 ($\rlFPfourEtwoMone\dB$), FP6 E2M3 ($\rlFPsixEtwoMthree\dB$), E4M3 ($\rlFPeightEfourMthree\dB$) and the best posit8 ($\rlPositEightZero\dB$). MF-U reaches $\rlMFfourU$, $\rlMFsixU$ and $\rlMFeightU\dB$: it is below FP4 and FP6 E2M3, above E4M3 and below posit8 with $es=0$.
+
+%% ---------------------------------------------------------------- block scaled
+\subsection{Block-scaled weights}\label{sec:blockeval}
+\Cref{tab:main} gives the SQNR of every scheme on the tensors above. BSMF uses the MF-U element table of the same width, blocks of 8, 16 or 32, an 8-bit row scale and a 4-bit relative code (\cref{sec:bsmf}).
+
+\begin{table}[htbp]
+\centering\small
+\resizebox{\linewidth}{!}{\input{tables/main_\restag}}
+\caption{Weight SQNR (dB) per tensor, mean SQNR and mean MSE over the tensors. Bits per element include all scales. The rows of MF and BSMF are in bold, the best entry of each group is underlined.}\label{tab:main}
+\end{table}
+
+\begin{figure}[htbp]
+\centering\includegraphics[width=\linewidth]{figs/fig_pareto}
+\caption{Mean SQNR (top) and mean MSE (bottom, logarithmic) over the \ntensors\ tensors against the stored bits per weight, for 4-, 6- and 8-bit elements. Circles are BSMF, squares are MX and NVFP4. The dashed line is the Gaussian rate--distortion bound $6.02\,R$ dB, which no quantizer of a Gaussian source reaches at rate $R$; the orange mark is the optimal $2^w$-level scalar quantizer of $N(0,1)$ without scales. Block scaling exceeds the orange level because every block is normalized by its own maximum. $\mathrm{MSE}=\|W-\hat W\|_F^2/\mathrm{size}(W)$.}\label{fig:pareto}
+\end{figure}
+
+SQNR and MSE order the schemes identically: $\mathrm{MSE}=\mathrm{power}(W)\cdot10^{-\mathrm{SQNR}/10}$, and all tensors have similar power.
+
+\paragraph{Four bits.}
+BSMF4 with blocks of 16 (\bBSMFfourSixteen\ bits) is $\dFourNVsixteen\dB$ above NVFP4 (\bNVFPfour\ bits) and $\dFourMX\dB$ above MXFP4 (\bMXFPfour\ bits). With blocks of 8 (\bBSMFfourEight\ bits) it is $\dFourNV\dB$ above NVFP4 and $\dFourMXeight\dB$ above MXFP4, and $\dQfourK\dB$ above \texttt{Q4\_K} of llama.cpp ($\ggQfourK\dB$ at 4.5 bits; \texttt{Q4\_0}: $\ggQfourZero\dB$). At 8 bits BSMF8 with blocks of 32 (\bBSMFeightThirtytwo\ bits) is $\dQeightZeroB\dB$ above \texttt{Q8\_0} ($\ggQeightZero\dB$ at 8.5 bits). \Cref{fig:cover} and \cref{tab:cover} show how many weights each scheme quantizes accurately: the share with a relative error up to $2^{-w}$, $2^{1-w}$ and $2^{2-w}$ for elements of width $w$, and the share flushed to zero.
+
+\begin{figure}[htbp]
+\centering\includegraphics[width=\linewidth]{figs/fig_cover}
+\caption{Share of weights whose relative quantization error is at most $x$, for the schemes of each element width. The dotted lines are the thresholds $t_1=2^{-w}$, $t_2=2^{1-w}$ and $t_3=2^{2-w}$ of \cref{tab:cover}. A curve that lies higher and further left quantizes more weights accurately.}\label{fig:cover}
+\end{figure}
+\begin{table}[htbp]
+\centering\small
+\resizebox{\linewidth}{!}{\input{tables/cover_\restag}}
+\caption{Coverage of the element grids, mean over the tensors: SQNR, share of the weights with relative error up to $t_1=2^{-w}$, $t_2=2^{1-w}$, $t_3=2^{2-w}$ for elements of width $w$, and share flushed to zero. The rows of MF and BSMF are in bold, the best entry of each group is underlined.}\label{tab:cover}
+\end{table}
+
+\paragraph{Six and eight bits.}
+BSMF6 with blocks of 16 is $\dSix\dB$ above MXFP6 at \bBSMFsixSixteen\ bits, and BSMF8 with blocks of 16 is $\dEight\dB$ above MXFP8 at \bBSMFeightSixteen\ bits. Floating point spends code space on a range that a normalized block does not need; the MF-U lattice stays nearly uniform. At 8 bits $\covEightBS\,\%$ of the weights are quantized to within a relative error of $2^{-8}$ by BSMF8 with blocks of 32, against $\covEightMX\,\%$ by MXFP8.
+
+\paragraph{Scale formats.}
+The scale decides how well a block uses its grid. \Cref{fig:scale} shows the scale values each format can store and how far the stored scale lies from the best float scale of the block, the scale that minimizes the error of the block with the scheme's own grid. E8M0 offers one value per octave, E4M3 eight; the relative code of BSMF offers $60/q$ (the range $q$ of the tensor), and the 8-bit row scale shifts them. The median deviation is $\medMXFPfour\,\%$ for MXFP4, $\medNVFPfour\,\%$ for NVFP4 and $\medBSMFfourSixteen\,\%$ for BSMF4 with blocks of 16, which has half the metadata of NVFP4 (\cref{tab:scalecov}).
+
+\begin{figure}[htbp]
+\centering\includegraphics[width=\linewidth]{figs/fig_scale}
+\caption{Left: the scale values a format can store inside one octave (one tick per value). Right: share of blocks whose stored scale lies within a given deviation of the best float scale of the block, for the 4-bit schemes.}\label{fig:scale}
+\end{figure}
+\begin{table}[htbp]
+\centering\small
+\resizebox{\linewidth}{!}{\input{tables/scalecov_\restag}}
+\caption{Stored block scale against the best float scale of the block (the scale that minimizes the error of the block with the scheme's own grid): share of blocks below and above it, median and 90th percentile of the deviation. The rows of MF and BSMF are in bold, the best entry of each group is underlined.}\label{tab:scalecov}
+\end{table}
+
+\paragraph{Distance to a reference.}
+The reference for a block size is a scalar quantizer with a float scale per block, chosen for minimum error, and the Lloyd--Max grid of the normalized weights. The scale and the grid are found by alternating minimization, and the stored scale of the scheme is one of the candidates, so the reference is never below the scheme. \Cref{fig:optimum} and \cref{tab:optimum} split the distance of each scheme in two: the loss of its scale format (the stored scale against the best float scale, with the optimal grid) and the loss of its element grid (the grid against the optimal one, under the stored scales).
+
+The results by width:
+\begin{itemize}
+\item \textbf{4 bits.} MXFP4 is $\totMXFPfour\dB$ from the reference: $\sclMXFPfour\dB$ from the power-of-two scale and $\grdMXFPfour\dB$ from the grid. NVFP4 is $\totNVFPfour\dB$ away, and $\grdNVFPfour\dB$ of it is the E2M1 grid. BSMF4 is $\totBSMFfourSixteen\dB$ away with blocks of 16 ($\sclBSMFfourSixteen\dB$ scale, $\grdBSMFfourSixteen\dB$ grid) and $\totBSMFfourEight\dB$ with blocks of 8.
+\item \textbf{6 bits.} BSMF6 with blocks of 16 is $\totBSMFsixSixteen\dB$ away, MXFP6 $\totMXFPsix\dB$.
+\item \textbf{8 bits.} BSMF8 is $\totBSMFeightThirtytwo$ and $\totBSMFeightSixteen\dB$ away with blocks of 32 and 16, MXFP8 $\totMXFPeight\dB$.
+\end{itemize}
+The uniform grid of BSMF costs at most $\grdBSMFmax\dB$ at every width. What remains is the granularity of the 4-bit relative code, which a longer code reduces (\cref{tab:ablate}).
+
+\begin{figure}[htbp]
+\centering\includegraphics[width=\linewidth]{figs/fig_optimum}
+\caption{Distance of each scheme to the reference quantizer of its block size, in dB of SQNR: the reference has a float scale per block chosen for minimum error and the Lloyd--Max grid of the normalized weights. Blue is the loss of the stored scale format, red the loss of the element grid under the stored scales; the total is printed above each bar.}\label{fig:optimum}
+\end{figure}
+\begin{table}[htbp]
+\centering\small
+\input{tables/optimum_\restag}
+\caption{SQNR (dB) of each scheme and of the reference of its block size, and the split of the distance (dB) into the loss of the scale format and the loss of the element grid. The rows of MF and BSMF are in bold, the best entry of each group is underlined.}\label{tab:optimum}
+\end{table}
+
+\paragraph{Ablations.}
+\Cref{tab:ablate} changes one design choice at a time around the default BSMF4 (blocks of 8) and BSMF8 (blocks of 16). The default chooses the relative code by minimum block error.
+\begin{itemize}
+\item \textbf{Code choice.} The code nearest in the log domain costs $\ablNearestFour\dB$ at 4 bits and $\ablNearestEight\dB$ at 8 bits, where clipping the top of a block dominates the small quantization error. Rounding the code up, so that nothing clips, costs $\ablCeilFour$ and $\ablCeilEight\dB$.
+\item \textbf{Row reference.} The median of the block scales instead of the maximum costs $\ablMedianFour$ and $\ablMedianEight\dB$.
+\item \textbf{Code width.} A 5- or 6-bit code gains $\ablFiveBit$ and $\ablSixBit\dB$ for $0.13$ and $0.25$ bits per element; a 3-bit code loses $\ablThreeBit\dB$.
+\item \textbf{Code range.} A fixed range of $2^{3}$ for every tensor loses $\ablRangeThree\dB$. On the \rsCount\ projection matrices of all \rsLayers\ layers of the model the range per tensor gains $\rsGain\dB$ over $2^{3}$ ($q$ from \rsQLo\ to \rsQHi), and no matrix loses, since $q=12$ is a candidate. The best fixed range, $2^{\rsFixedRange}$, gains $\rsGainFixed\dB$ but loses $\rsMoneFixed$ and $\rsMtwoFixed\dB$ on the heavy-tailed mixtures M1 and M2, which take $q=\rsQMone$ and $\rsQMtwo$.
+\item \textbf{Block size.} Blocks of 16 and 32 lose $\ablBlockSixteen$ and $\ablBlockThirtytwo\dB$ against blocks of 8; the block size matters more than the code width.
+\end{itemize}
+
+\begin{table}[htbp]
+\centering\small
+\input{tables/ablate_\restag}
+\caption{Ablations: mean SQNR over the tensors, and $\Delta$ against the default of the group.}\label{tab:ablate}
+\end{table}
+
+\paragraph{Fitted codebook.}\label{sec:fit}
+\Cref{tab:fit} compares the fixed element table with a codebook fitted to the tensor by Lloyd iteration (seven numbers in the header); the fitted table gains only $\fitGain\dB$. Among the \qsCount\ integer step tables $(1,d_1,d_2,d_3)$ with $1\le d_1\le d_2\le8$ and $d_2\le d_3\le16$ (profile Q), the default $(1,1,1,2)$ ranks \qsRank\ on the first 256 rows of four matrices of the layer ($\qsDefault\dB$); the best table, $\qsBestTable$, gives $\qsBest\dB$, $\qsGain\dB$ more. Under block scaling the uniform profile U is within $\qsGain\dB$ of the best table of this family, and profile Q is not needed.
+
+\begin{table}[htbp]
+\centering\small
+\resizebox{\linewidth}{!}{\input{tables/fit_\restag}}
+\caption{Element table of BSMF4 (blocks of 8): fixed against fitted to the tensor, SQNR (dB).}\label{tab:fit}
+\end{table}
+
+\paragraph{Stored bytes.}
+\Cref{tab:bytes} gives the exact stored size of the evaluated tensors from the byte layout of \cref{sec:layout}, padding included, with the MX and NVFP4 sizes from their definitions.
+
+\begin{table}[htbp]
+\centering\small
+\input{tables/bytes_\restag}
+\caption{Stored bytes and bits per element of the evaluated tensors; the fourth column is the part of the bits per element that is not element code (scales and padding), the last column the factor against BF16.}\label{tab:bytes}
+\end{table}
+
+%% ---------------------------------------------------------------- activations
+\subsection{Activations and outputs}\label{sec:waeval}
+Activations are produced at run time and have no block scale. The study quantizes the weights as above and the activations either to a format with one static power-of-two scale per tensor, calibrated on a second draw of the generator (MF8-U, MF8-Q with a step table fitted on that draw, MF16-Q, and E4M3 and BF16 for the references), or dynamically with a scale per block of 32 values: MF8-A, MF16-A, or \texttt{Q8\_1} of llama.cpp. The accumulator is exact, and the output is rounded once, to MF16 with a static scale, to MF16-A or to BF16. The activations are 256 tokens drawn from two distributions: iid Gaussian, and heavy-tailed channel gains with outlier channels. \Cref{tab:wa} and \cref{fig:wa} give the SQNR of the layer output $Y=XW^{\top}$.
+
+\paragraph{Dynamic scales.}
+A scale can also follow the values at run time. MF8-A takes the maximum of every block of 32 activations in a pass over the values and stores it as a scale byte (\cref{sec:act}); MF16-A does the same with MF16 elements, and a scale per token is the cheaper variant. \Cref{tab:act} quantizes 256 tokens of $K=3584$ values and compares the SQNR of the activations themselves with BF16, FP12 (E5M6) and FP11 (E5M5) at one static scale and with \texttt{Q8\_1} and \texttt{Q8\_K}.
+
+\begin{table}[htbp]
+\centering\small
+\input{tables/act_\restag}
+\caption{SQNR (dB) of activations quantized to the dynamic formats MF8-A and MF16-A and to \texttt{Q8\_1}, against floating-point formats with one static scale. FP12 is E5M6, FP11 is E5M5; the bits per value include the scale. MF8-Q with an FP16 scale is the unrestricted reference of MF8 with a fitted step table.}\label{tab:act}
+\end{table}
+
+\begin{itemize}
+\item \textbf{16 bits.} MF16-A with a scale per block of 32 reaches $\actMFsixteenAI\dB$ with iid activations and $\actMFsixteenAO\dB$ with outlier channels, against $\actBFI\dB$ for BF16, whose 8-bit significand sets its level: MF16-A is $\dMFBFI$ and $\dMFBFO\dB$ above BF16. With one scale per token the outlier channels leave only $\actMFsixteenAtokO\dB$, so the scale follows the block.
+\item \textbf{8 bits.} MF8-A with blocks of 32 (8.25 bits per value) reaches $\actMFeightAthirtytwoI$ and $\actMFeightAthirtytwoO\dB$: $\dAvsQIabs\dB$ below \texttt{Q8\_1} without outliers and $\dAvsQO\dB$ above it with outliers, at 0.75 bit less. Blocks of 16 and 8 give $\actMFeightAsixteenI$ and $\actMFeightAsixteenO\dB$ (8.5 bits) and $\actMFeightAeightI$ and $\actMFeightAeightO\dB$ (9 bits). The level lies between FP11 ($\actFPelevenI\dB$) and FP12 ($\actFPtwelveI\dB$); the level of FP12 is approached by MF8-Q with an FP16 scale per block of 8 ($\actMFeightQeightI$ and $\actMFeightQeightO\dB$ at 10 bits per value).
+\end{itemize}
+
+\begin{table}[htbp]
+\centering\small
+\resizebox{\linewidth}{!}{\input{tables/wa_\restag}}
+\caption{SQNR (dB) of the layer output $Y=XW^{\top}$ for quantized weights and activations. ``exact'': the accumulator without rounding; MF16, MF16 dyn. and BF16: the output rounded once to that format (MF16 with a static scale, with a scale per block of 32, BF16). Bits: weights (per element, scales included) and activations. The rows of MF and BSMF are in bold, the best entry of each group is underlined.}\label{tab:wa}
+\end{table}
+\begin{figure}[htbp]
+\centering\includegraphics[width=\linewidth]{figs/fig_wa}
+\caption{SQNR of the layer output with the exact accumulator, for iid activations (circles) and activations with outlier channels (squares).}\label{fig:wa}
+\end{figure}
+
+\paragraph{Weights and activations, iid.}
+With iid activations the weights limit the output. At W4A8, BSMF4 with blocks of 8 and MF8-A activations reaches $\waFeightBdiX\dB$ with the exact accumulator, against $\waFeightNViX\dB$ for NVFP4 and $\waFeightMXiX\dB$ for MXFP4 with E4M3 activations and $\waFeightQiX\dB$ for the llama.cpp pair \texttt{Q4\_K} and \texttt{Q8\_1}. At W8A8, BSMF8 with MF8-A reaches $\waAeightBdiX\dB$, against $\waAeightMXiX\dB$ for MXFP8 with E4M3 and $\waAeightQiX\dB$ for \texttt{Q8\_0} with \texttt{Q8\_1}. Static scales are at $\waAeightBiX\dB$ (MF8-Q) and $\waAeightBUiX\dB$ (MF8-U) at W8A8.
+
+\paragraph{Weights and activations, outlier channels.}
+Outlier channels widen the range of the activations, and a static scale cannot cover it. At W8A8 MF8-U falls to $\waAeightBUoX\dB$, MF8-Q with its fitted table reaches $\waAeightBoX\dB$, and E4M3, whose resolution is relative, $\waAeightMXoX\dB$. A scale that follows the block removes the loss: BSMF8 with MF8-A reaches $\waAeightBdoX\dB$ and \texttt{Q8\_0} with \texttt{Q8\_1} $\waAeightQoX\dB$. At W4A8, BSMF4 with MF8-A reaches $\waFeightBdoX\dB$, against $\waFeightQoX\dB$ for \texttt{Q4\_K} with \texttt{Q8\_1} and $\waFeightNVoX\dB$ for NVFP4 with E4M3. A dynamic scale costs a pass over the activations; the static formats do without it and give up the robustness.
+
+\paragraph{Output.}
+The accumulator is exact, and the output is rounded once, without a separate requantization pass (\cref{eq:out}).
+
+With iid activations the rounding is free in MF16: at most $\waLossIidMax\dB$ over all rows of \cref{tab:wa} with a static scale. At W8A8 the exact output is $\waRoundExact\dB$, the MF16 output $\waRoundMF\dB$ and the BF16 output $\waRoundBF\dB$; the 8-bit significand of BF16 costs $\waRoundBFloss\dB$.
+
+With outlier channels the output tensor spans a wide range. A single static scale leaves the small outputs few levels, and MF16 loses $\waLossOutMin$ to $\waLossOutMax\dB$ where BF16 loses at most $\waLossBFOutMax\dB$. A scale per block of 32 outputs removes the loss ($\waLossDynMax\dB$ in the rows of \cref{tab:wa}); it needs the maximum of the 32 outputs before the rounding, which the kernels of \cref{sec:kernels} find in the epilogue, in registers.
+
+
+%% ---------------------------------------------------------------- swiglu
+\subsection{The SwiGLU chain of one layer}\label{sec:hard}
+Every linear layer of a decoder except the output projection of attention and the down projection reads an input that has passed through an RMSNorm, so the scale of the token is gone before the layer and only the structure inside a token remains. The down projection reads the product of the SwiGLU, which has no norm in front of it. The study takes the chain of one layer (layer 11, the complete gate, up and down matrices): $n=\mathrm{RMSNorm}(u)(1+g)$, then gate and up, the product $a=\mathrm{silu}(\mathrm{gate}(n))\odot\mathrm{up}(n)$, and down; the inputs and outputs of the three matrices are quantized in the format of a scheme, and the quantized chain feeds on its own outputs. Static scales are calibrated through the exact chain on a second draw of the input: the same generator, with its channel scales, means and outlier channels drawn anew.
+
+\paragraph{What the layer is used to.}
+The tensors of the layer say what it receives. The gain $1+g$ of the norm is flat, $\swGainLo$ to $\swGainHi$ between the 5th and the 95th percentile ($\swGainMin$ to $\swGainMax$ overall), and so are the column norms of the weights: the largest column norm of gate is $\swColGate$ and of up $\swColUp$ times the median. The layer is balanced for input channels of comparable scale; it does not compensate a spread of 5 to 50 times. What it produces is heavy: with a Gaussian input to the norm, the product $a$ has excess kurtosis $\swKurtAWhite$ and reaches $\swAmaxAWhite$ standard deviations, while the outputs of gate and down have an excess kurtosis below 3 (\cref{tab:swistats}). The input of down is therefore the hardest tensor of the chain, by construction and without any outlier in the data.
+
+The input $u$ of the norm is drawn in four ways (\texttt{hard\_acts} in \texttt{swiglu\_one.py}), 2048 tokens each:
+\begin{itemize}
+\item \textbf{white.} Standard normal in every channel, the case the gain and the column norms are balanced for.
+\item \textbf{chan.} Channel scales log-uniform in $[1,50]$, channel means of 0.3 to 1 scale on 40\,\% of the channels, Student $t$ noise with 4 degrees of freedom.
+\item \textbf{massive.} chan, and three channels of 200 times the median scale with one shared sign pattern on the first token and on 1.5\,\% of the other tokens. After the norm these tokens are nearly one-hot.
+\item \textbf{worst.} massive, a rank-6 factor with $t$-distributed token weights on 15\,\% of the channels (correlated channels and tokens), and the generator also scales 2\,\% of the tokens by 20 and every token by a log-normal factor, which the norm removes.
+\end{itemize}
+The norm removes the scale of the token but not the structure: after it the largest channel of the most concentrated token holds up to $\swPeakChan\,\%$ of the energy of that token in chan and massive and $\swPeakWorst\,\%$ in worst, and the excess kurtosis of $n$ is $\swKurtNChan$ to $\swKurtNWorst$ (\cref{tab:swistats}). The inputs are synthetic and structured, not recordings of a model.
+
+\begin{table}[htbp]
+\centering\small
+\resizebox{\linewidth}{!}{\input{tables/swistats_\restag}}
+\caption{Statistics of the tensors of the chain for the four inputs (2048 tokens): excess kurtosis and the maximum in standard deviations of the input of the matrices $n$, the gate output, the product $a$ of the SwiGLU, and the down output; the last column is the largest share of the energy of a token that one channel holds after the norm.}\label{tab:swistats}
+\end{table}
+
+\paragraph{Error along the chain.}
+\Cref{tab:swiglu} and \cref{fig:swiglu} give the SQNR after the gate output, after the product and after down. The error grows along the chain. With the white input BSMF4 with MF8-A goes from $\swFourAWhiteGate\dB$ at the gate to $\swFourAWhiteSwi\dB$ after the product and $\swFourAWhiteDown\dB$ at the output of down. The product of two noisy factors carries the sum of their errors, about 3 dB, and the quantization of the heavy-tailed product as the input of down adds the rest. At 4 bits the weights set the level and the scale of the activations hardly matters: in worst BSMF4 with MF8-A ends at $\swFourAWorstDown\dB$, with a static scale at $\swFourQWorstDown\dB$, \texttt{Q4\_K} with \texttt{Q8\_1} at $\swFourKWorstDown\dB$, NVFP4 at $\swFourNVWorstDown\dB$ and MXFP4 at $\swFourMXWorstDown\dB$.
+
+At 8 bits the scale of the activations decides. In worst BSMF8 with MF8-A goes from $\swEightAWorstGate$ to $\swEightAWorstSwi$ and $\swEightAWorstDown\dB$; with a static scale from $\swEightQWorstGate$ to $\swEightQWorstSwi$ and $\swEightQWorstDown\dB$, because one scale cannot cover the near-one-hot tokens and the heavy-tailed product at once; \texttt{Q8\_0} with \texttt{Q8\_1}, the other dynamic scale of 32 values, ends at $\swEightKWorstDown\dB$ and MXFP8 with E4M3 at $\swEightMXWorstDown\dB$. With the white input the static scale is $\swEightQWhiteDown\dB$ at the output against $\swEightAWhiteDown\dB$ for MF8-A. The share of (token, row) pairs of the down output whose error is as large as the rms of the row is at most $0.02\,\%$ for every scheme and input.
+
+\begin{table}[htbp]
+\centering\small
+\resizebox{\linewidth}{!}{\input{tables/swiglu_\restag}}
+\caption{SQNR (dB) along the SwiGLU chain after the gate output, the product and the down output, for the white and the worst input, the SQNR of the down output for chan and massive, and the 99.9\,\% quantile of the error of the down output in worst, in units of the rms of the row. The rows of MF and BSMF are in bold, the best entry of each group is underlined.}\label{tab:swiglu}
+\end{table}
+\begin{figure}[htbp]
+\centering\includegraphics[width=\linewidth]{figs/fig_swiglu}
+\caption{SQNR along the SwiGLU chain for the white input (top) and the worst input (bottom). Solid lines: scales that follow the block or the value; dashed lines: BSMF with a static scale.}\label{fig:swiglu}
+\end{figure}
+
+\paragraph{Output.}
+After the norm the outputs of the chain have a narrow range, and the output format costs nothing: in worst the exact output of BSMF8 with MF8-A is $\swoEightAExact\dB$, rounded to MF16 with a static scale $\swoEightAMFs\dB$, to MF16-A $\swoEightAMFd\dB$ and to BF16 $\swoEightABF\dB$. The wide outputs that need a scale per block of 32 appear where the input of the matrix is not normalized, as in the matrices of \cref{sec:waeval}.
+
+%% ------------------------------------------------------------------ impl
+\FloatBarrier
+\section{Implementation and verification}\label{sec:impl}
+The reference implementation is Python (NumPy; the searches run on a GPU with PyTorch): \texttt{mxref.py} (MXFP4, NVFP4, E4M3 and E2M1 rounding, nibble packing), \texttt{bsmf.py} (the BSMF scheme and the MX reference formats), \texttt{bsmf\_bytes.py} (byte encoder and decoder), \texttt{qtools.py} and \texttt{gpuq.py} (exact errors of node sets, Lloyd iteration, the step-table search). The CPU kernels are the header \texttt{bsmf/cpu/bsmf.hpp}, the CUDA kernels are \texttt{bsmf/cuda/bsmf\_kernels.cuh}, instantiated by \texttt{bsmf\_inst.cu}, one translation unit per width, block size and number of vectors, with the host interface \texttt{bsmf/cuda/bsmf.cuh}. All checks compare values or bytes.
+\begin{enumerate}
+\item The E2M1 codes of hand-computed values (saturation included), the round-to-nearest-even and ties-toward-zero cases; the vector implementation equals an independent scalar reference on $150\,000$ values for both tie rules. The E4M3 nodes: minimum subnormal $2^{-9}$, minimum normal $2^{-6}$, maximum 448.
+\item The byte counts $n/2+n/32$ of MXFP4 and $n/2+n/16+4$ of NVFP4, the nibble pack and unpack round trip with the low nibble first; a block of 32 four-bit elements is exactly one 128-bit load.
+\item The element tables of MF4, MF6 and MF8 against \cref{eq:U}, the lattice $Q$ and the table $T$; a hand-computed block of 8 (\texttt{[8,1,2,3,4,5,6,6.9]}$\to$\texttt{[8,1,2,3,4,5,6,6]}).
+\item For $(w,b)\in\{(4,8),(4,16),(6,16),(8,16),(8,32)\}$ the bytes decode to the values of the floating-point model of the encoder (relative difference $\le5\cdot10^{-8}$, caused by the float32 tensor scale); region sizes and row strides are multiples of 16; the integer dot product of two decoded BSMF4 rows equals the floating-point dot product of the decoded rows.
+\item The GPU search code against the CPU code (\texttt{gpuq.py selftest}): the SQNR of node sets on data and on densities agrees within $10^{-8}\dB$, and the BSMF quantizer with the best relative code and range gives the same values.
+\end{enumerate}
+The repository also contains a header-only C++ and CUDA library for exact integer GEMV and GEMM on MF tensors with one MF16-U scale code per block: profile U, one compiled-in example profile-Q table per width (MF4, MF6 and MF8: the tables fitted to the mixture M1 of \cref{sec:unit}; MF16: powers of two), no header table, aligned tensors, block tensors with one MF16-U code per block (a multiplier $\mathrm{dec}\cdot2^{-13}$, not the scheme of \cref{sec:bsmf}), and the flags NV, OF, NX and UF of the operations. In the library a nonzero value that rounds to magnitude zero keeps its sign, an FP infinity at the input of a conversion saturates to the largest code (OF) and an FP NaN becomes the code 0 (NV); decoded values are always finite. Its checks are: the core against an independent exact evaluation (nearest node by binary search, 128-bit arithmetic; all FP16 words and a range of BF16 words into every format at four tensor exponents, and $53\,782$ GEMM outputs with $\alpha$, $\beta$, $C$, mixed formats and tensor exponents), an independent Python decoder over all $131\,744$ codes, $19\,664$ GEMV and GEMM operand sets against the literal reference (all pairs of formats, blocks of 0 to 512, tails, signed scales, long $K$), bit-identical results for 1 to 20 threads, and $15\,680$ GPU cases.
+
+\paragraph{Kernels.}
+The checks of the CPU and CUDA kernels are listed in \cref{sec:kernels}.
+
+\section{Conclusion}
+MultiFloat describes number formats as integer lattices with piecewise-uniform steps. The code is a position inside one of $H$ equal ranges, and a dot product is an exact integer sum that is rounded once; with profile U the lattice integer follows from the code by a comparison, a shift and an addition, and the multipliers stay below 8 bits up to MF8. Profile U has no table; profile Q stores one step per range in the tensor header and adapts the grid to the data.
+
+\paragraph{Formats without block scales.}
+The comparison on analytic densities (a normal density, a generalized Gaussian matched to the weights, two heavy-tailed mixtures) follows from definitions, and the weights of the evaluated layer confirm it. At one power-of-two scale per tensor, the uniform grid of profile U is the best table-free grid on a normal density at 8 and 16 bits ($\sqMFeightUN$ and $\sqMFsixteenUN\dB$) and loses to posits on heavy tails. Profile Q is the closest format to the Lloyd--Max optimum at every width, within $\gqMaxFour$, $\gqMaxSix$, $\gqMaxEight$ and $\gqMaxSixteen\dB$ at 4, 6, 8 and 16 bits on the four densities. On the weights of the evaluated layer MF-Q is within $\rgMFfourQ$ to $\rgMFeightQ\dB$ of the optimal nodes of each tensor and above FP4, FP6, FP8 and the posits of the same width.
+
+\paragraph{Block-scaled weights.}
+With a two-level integer scale (BSMF), the uniform grid is sufficient. BSMF4 reaches $\dFourNV\dB$ more than NVFP4 at the same size (\bBSMFfourEight\ bits), a mean squared error $\xNVFPfour\times$ lower, and $\dFourMX\dB$ more than MXFP4 with blocks of 16 at \bBSMFfourSixteen\ bits ($\xMXFPfour\times$ lower); at 6 and 8 bits it is $\dSix$ and $\dEight\dB$ above MXFP6 and MXFP8 ($\xMXFPsix\times$ and $\xMXFPeight\times$ lower), and $\dEightCeil\dB$ above MXFP8 with its scale rounded up. Against a reference quantizer with a float scale per block and Lloyd--Max nodes, the grid of BSMF loses at most $\grdBSMFmax\dB$ at every width. The remaining loss, $\sclBSMFmin$ to $\sclBSMFmax\dB$ depending on width and block size, is the granularity of the 4-bit relative code, and a longer code or smaller blocks recover part of it (\cref{tab:ablate}).
+
+\paragraph{Activations and outputs.}
+Activations are MF8 with a static scale or, dynamically, MF8-A with one scale byte per block of 32 values; the output leaves the exact accumulator as MF16 after a single rounding. At W8A8, BSMF with MF8-A reaches $\waAeightBdiX\dB$ with iid activations and $\waAeightBdoX\dB$ with outlier channels, against $\waAeightMXiX$ and $\waAeightMXoX\dB$ for MXFP8 with E4M3 and $\waAeightQiX$ and $\waAeightQoX\dB$ for the llama.cpp pair \texttt{Q8\_0} and \texttt{Q8\_1}, at 8.25 instead of 9 bits per activation. Static scales lose on outlier channels ($\waAeightBoX\dB$ for MF8-Q), and the MF16 output with a static scale loses $\waLossOutMin$ to $\waLossOutMax\dB$ there, where a scale per block of 32 outputs loses nothing and BF16 at most $\waLossBFOutMax\dB$. MF16-A is above BF16 by $\dMFBFI\dB$, and by $\dMFBFO\dB$ with outlier channels. In the SwiGLU chain of one layer the error grows from the gate output over the product to the output of down, by about 3 dB at the product, and at 8 bits a dynamic scale decides: BSMF8 with MF8-A ends at $\swEightAWorstDown\dB$ for the hardest input, a static scale at $\swEightQWorstDown\dB$, \texttt{Q8\_0} with \texttt{Q8\_1} at $\swEightKWorstDown\dB$.
+
+\paragraph{Implementation.}
+The byte layout is fixed down to the 128-bit loads. The CPU and CUDA kernels are exact, bit-identical to integer arithmetic on a CPU and on a GPU, and produce MF16 outputs with a static scale or with a scale byte per block of 32, and the CUDA kernels read BSMF4 weights at \kReadPct\,\% of the read bandwidth of a Tesla P4 (\kGpuTops~Top/s at many vectors).
+
+\paragraph{Directions.}
+The evaluation measures reconstruction error of the weights and of the layer output of one decoder layer; task-level quality (perplexity, benchmarks) on complete models is the next measurement. Further steps follow from the results above: a finer scale code, a 5-bit element format between MF4 and MF6, scales per channel or per block for activations and outputs, and kernels for integer and floating-point matrix units.
+
+\bibliographystyle{unsrtnat}
+\bibliography{refs}
+
+\appendix
+\section{Element tables}\label{app:tables}
+Profile U node sets $K(m)$, $m=0,\dots,2^{w-1}-1$ (\cref{eq:U}):
+\begin{itemize}
+\item MF4: $0,1,2,3,4,5,6,8$.
+\item MF6: $0,1,\dots,19$, then $20,22,\dots,42$.
+\item MF8: $0,1,\dots,71$, then $72,74,\dots,182$.
+\item MF16: $0,1,\dots,17\,407$, then $17\,408,17\,410,\dots,48\,126$.
+\end{itemize}
+\begin{table}[htbp]
+\centering\small
+\input{tables/qtables}
+\caption{Profile Q step tables fitted to the four densities of \cref{tab:unit} (coordinate search over integer steps, at most 64, and at most 8192 for MF16, maximizing the SQNR at the best power-of-two scale).}\label{tab:qtables}
+\end{table}
+Relative code tables $T[0..15]$: for $q=8$ (2 octaves) 256, 233, 213, 194, 177, 161, 147, 134, 122, 111, 102, 93, 84, 77, 70, 64; for $q=12$ (3 octaves) 256, 223, 194, 169, 147, 128, 111, 97, 84, 74, 64, 56, 49, 42, 37, 32.
+
+\section{Reproducibility}\label{app:repro}
+Every number and table is produced by a script in \texttt{scripts/}. The searches and the BSMF quantizer run on a GPU: \texttt{CUDA\_VISIBLE\_DEVICES=0 python3 script.py}; \texttt{<model>} is the \texttt{.safetensors} file of the model. \texttt{make\_results.py <tag> <model>} (\cref{tab:main,tab:cover,tab:ablate,tab:fit,tab:bytes}); \texttt{make\_figs.py <tag> <model>} (\cref{fig:cover,fig:pareto,fig:scale,fig:optimum}, \cref{tab:scalecov,tab:optimum}); \texttt{unit\_table.py}, \texttt{q\_table.py}, \texttt{mk\_unit\_tex.py} (\cref{tab:unit,tab:qtables}); \texttt{real\_unscaled.py <tag> <model>} (\cref{tab:real}); \texttt{figs\_unscaled.py <tag>} (\cref{fig:grids,fig:profile,fig:gap,fig:real}); \texttt{wa\_eval.py <tag> <model>} (\cref{tab:wa,fig:wa}); \texttt{act\_dyn.py} (\cref{tab:act}); \texttt{layer\_stats.py <tag> <model>} (\cref{tab:stats}); \texttt{ggml\_quants.py} and \texttt{main\_ggml.py <tag> <model>} (the llama.cpp rows of \cref{tab:main}); \texttt{swiglu\_one.py <tag> <model>}, \texttt{mk\_swiglu.py <tag>} and \texttt{fig\_swiglu.py <tag>} (\cref{tab:swistats,tab:swiglu,fig:swiglu}); \texttt{fmt\_tables.py} (bold rows, underlined best entries, row order of every table); \texttt{q\_search4.py} and \texttt{range\_search.py} (\cref{sec:fit,tab:ablate}); \texttt{mk\_text.py <tag>} (numbers in the text); \texttt{arith\_table.py} (\cref{tab:accum,tab:bounds}); \texttt{mk\_bench\_tex.py} with the benchmarks \texttt{tests/bench\_bsmf*} (\cref{tab:benchgpu,tab:benchcpu}); the checks \texttt{mxref.py selftest}, \texttt{bsmf\_bytes.py selftest}, \texttt{gpuq.py selftest}, \texttt{crosscheck.py}, \texttt{tests/t\_bsmf.py}, \texttt{tests/t\_bsmf\_fast} and \texttt{tests/t\_bsmf\_cuda}. The kernels are built with \texttt{make -j tests/bench\_bsmf tests/t\_bsmf\_fast tests/bench\_bsmf\_cuda tests/t\_bsmf\_cuda}. Software: Python 3.12, NumPy 2.4, SciPy 1.18, PyTorch 2.7.
+
+\section*{Notes}
+Parts of the text and code were drafted with an AI assistant; the author checked every result and is responsible for the content.
+\end{document}

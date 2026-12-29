@@ -1,0 +1,15 @@
+\begin{tabular}{lrrrrr}
+\toprule
+Scheme & \multicolumn{1}{c}{GB/s} & \multicolumn{4}{c}{Gop/s} \\
+\cmidrule(lr){2-2}\cmidrule(lr){3-6}
+ & $N=1$ & $N=4$ & $N=16$ & $N=64$ & $N=512$ \\
+\midrule
+\textbf{BSMF4, block 8} & \underline{83} & 573 & 754 & 752 & 782 \\
+\textbf{BSMF4, block 16} & 74 & \underline{575} & 719 & 730 & 786 \\
+\textbf{BSMF4, block 32} & 74 & 552 & \underline{756} & \underline{788} & 786 \\
+\textbf{BSMF6, block 16} & 67 & 394 & 682 & 772 & 792 \\
+\textbf{BSMF6, block 32} & 68 & 458 & 697 & 755 & \underline{807} \\
+\textbf{BSMF8, block 16} & 56 & 305 & 430 & 454 & 475 \\
+\textbf{BSMF8, block 32} & 58 & 345 & 500 & 507 & 585 \\
+\bottomrule
+\end{tabular}

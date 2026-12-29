@@ -1,0 +1,22 @@
+\begin{tabular}{lrrrrrr}
+\toprule
+Scheme & bits/el & SQNR (dB) & $\le t_1$ (\%) & $\le t_2$ (\%) & $\le t_3$ (\%) & flushed to 0 (\%) \\
+\midrule
+\multicolumn{7}{l}{\emph{4-bit elements, thresholds $t_1=2^{-4}$, $t_2=2^{-3}$, $t_3=2^{-2}$}} \\
+MXFP4 (block 32, E8M0) & 4.250 & 18.63 & 26.9 & 53.9 & 80.5 & 9.4 \\
+\textbf{BSMF4, block 16} & 4.252 & 21.92 & 38.2 & 61.6 & 77.4 & 11.6 \\
+NVFP4 (block 16, E4M3 + FP32) & 4.500 & 20.49 & 32.6 & 59.0 & \underline{84.4} & \underline{7.5} \\
+\textbf{BSMF4, block 8} & 4.502 & \underline{23.42} & \underline{45.8} & \underline{67.5} & 80.8 & 10.3 \\
+\midrule
+\multicolumn{7}{l}{\emph{6-bit elements, thresholds $t_1=2^{-6}$, $t_2=2^{-5}$, $t_3=2^{-4}$}} \\
+MXFP6 E2M3 (block 32, E8M0) & 6.250 & 30.84 & 27.4 & 54.3 & 81.7 & 2.4 \\
+\textbf{BSMF6, block 16} & 6.252 & 34.55 & 39.7 & 65.5 & 81.6 & 2.6 \\
+\textbf{BSMF6, block 8} & 6.502 & \underline{35.97} & \underline{47.1} & \underline{70.7} & \underline{84.6} & \underline{2.3} \\
+\midrule
+\multicolumn{7}{l}{\emph{8-bit elements, thresholds $t_1=2^{-8}$, $t_2=2^{-7}$, $t_3=2^{-6}$}} \\
+\textbf{BSMF8, block 32} & 8.127 & 45.58 & 34.5 & 61.5 & 80.6 & 0.7 \\
+MXFP8 E4M3 (block 32, E8M0) & 8.250 & 30.46 & 6.2 & 18.7 & 36.2 & \underline{0.0} \\
+MXFP8 E4M3, scale rounded up (block 32) & 8.250 & 31.49 & 6.2 & 18.8 & 36.4 & \underline{0.0} \\
+\textbf{BSMF8, block 16} & 8.252 & \underline{46.67} & \underline{39.7} & \underline{66.0} & \underline{82.8} & 0.6 \\
+\bottomrule
+\end{tabular}

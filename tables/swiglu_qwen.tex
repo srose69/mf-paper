@@ -1,0 +1,18 @@
+\begin{tabular}{l l rrr rrr rr r}
+\toprule
+ & & \multicolumn{3}{c}{white} & \multicolumn{3}{c}{worst} & chan & massive & worst \\
+\cmidrule(lr){3-5}\cmidrule(lr){6-8}
+Weights + activations & output & gate & SwiGLU & down & gate & SwiGLU & down & down & down & 99.9\,\% quantile \\
+\midrule
+MXFP4 + E4M3 & BF16 & 18.5 & 15.6 & 13.9 & 18.5 & 15.4 & 13.6 & 13.8 & 13.8 & 0.85 \\
+NVFP4 + E4M3 & BF16 & 20.2 & 17.2 & 15.7 & 20.2 & 17.2 & 15.5 & 15.6 & 15.6 & 0.70 \\
+Q4\_K + Q8\_1 & BF16 & 22.9 & 20.0 & 18.2 & 22.8 & 20.0 & 18.0 & 18.2 & 18.2 & 0.52 \\
+\textbf{BSMF4 b8 + MF8-Q} & MF16 & \underline{23.7} & \underline{20.8} & \underline{19.0} & 23.5 & 20.6 & 18.6 & 18.8 & 18.8 & 0.50 \\
+\textbf{BSMF4 b8 + MF8-A} & MF16-A & \underline{23.7} & \underline{20.8} & \underline{19.0} & \underline{23.6} & \underline{20.7} & \underline{18.7} & \underline{19.0} & \underline{18.9} & \underline{0.48} \\
+\midrule
+MXFP8 + E4M3 & BF16 & 27.9 & 25.0 & 23.4 & 28.0 & 24.8 & 23.1 & 23.3 & 23.3 & 0.29 \\
+\textbf{BSMF8 b16 + MF8-Q} & MF16 & 41.8 & 38.8 & 35.1 & 37.6 & 34.4 & 31.5 & 32.2 & 32.4 & 0.21 \\
+\textbf{BSMF8 b16 + MF8-A} & MF16-A & \underline{42.9} & \underline{40.0} & \underline{37.7} & \underline{40.5} & \underline{37.4} & \underline{35.9} & \underline{36.7} & \underline{36.7} & \underline{0.07} \\
+Q8\_0 + Q8\_1 & BF16 & 42.2 & 39.2 & 36.5 & 38.6 & 35.6 & 34.1 & 35.0 & 35.0 & 0.08 \\
+\bottomrule
+\end{tabular}

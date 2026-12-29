@@ -1,0 +1,13 @@
+\begin{tabular}{lrrrrrr}
+\toprule
+Scheme & \multicolumn{1}{c}{GB/s} & \multicolumn{5}{c}{Gop/s} \\
+\cmidrule(lr){2-2}\cmidrule(lr){3-7}
+ & $N=1$ & $N=2$ & $N=4$ & $N=8$ & $N=64$ & $N=512$ \\
+\midrule
+\textbf{BSMF4, block 8} & 130 & 917 & 1441 & 1558 & 1403 & 1510 \\
+\textbf{BSMF4, block 16} & 124 & 854 & \underline{1559} & \underline{1832} & 1900 & 2084 \\
+\textbf{BSMF4, block 32} & 129 & \underline{948} & 1153 & 1769 & \underline{2072} & \underline{2275} \\
+\textbf{BSMF6, block 16} & 132 & 609 & 1130 & 1222 & 1810 & 1969 \\
+\textbf{BSMF6, block 32} & \underline{134} & 652 & 1186 & 1431 & 1990 & 2206 \\
+\bottomrule
+\end{tabular}

@@ -1,0 +1,21 @@
+\begin{tabular}{lrrr}
+\toprule
+Variant & bits/el & mean SQNR & $\Delta$ \\
+\midrule
+\textbf{BSMF4, block 8 (default: best code per block)} & 4.502 & 23.42 & +0.00 \\
+relative code nearest in the log domain & 4.502 & 22.52 & -0.89 \\
+relative code rounded up (never clips) & 4.502 & 21.71 & -1.71 \\
+fixed code range $2^3$ ($q=12$) & 4.502 & 23.01 & -0.40 \\
+fixed code range $2^{2.25}$ ($q=9$) & 4.502 & 23.35 & -0.06 \\
+3-bit relative code & 4.377 & 22.59 & -0.83 \\
+5-bit relative code & 4.627 & 23.84 & +0.42 \\
+6-bit relative code & 4.752 & 24.00 & +0.59 \\
+row reference = median of block scales & 4.502 & 22.14 & -1.27 \\
+block 16 & 4.252 & 21.92 & -1.49 \\
+block 32 & 4.127 & 20.86 & -2.56 \\
+\textbf{BSMF8, block 16 (default: best code per block)} & 8.252 & 46.67 & +0.00 \\
+relative code rounded up & 8.252 & 45.68 & -0.99 \\
+relative code nearest in the log domain & 8.252 & 43.98 & -2.69 \\
+row reference = median & 8.252 & 42.96 & -3.71 \\
+\bottomrule
+\end{tabular}

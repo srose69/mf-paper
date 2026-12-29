@@ -1,0 +1,13 @@
+\begin{tabular}{lrrrrr}
+\toprule
+Scale format & bits/el & below the best (\%) & above the best (\%) & median $|$deviation$|$ (\%) & 90th percentile (\%)\\
+\midrule
+MXFP4 (E8M0, block 32) & 0.25 & 51.9 & 47.9 & 19.5 & 44.6 \\
+NVFP4 (E4M3 + FP32, block 16) & 0.50 & 61.5 & 38.4 & 7.7 & 43.3 \\
+\textbf{BSMF4 (row 8 bit + 4-bit code, block 16)} & 0.25 & 46.9 & 53.1 & \underline{2.5} & \underline{20.9} \\
+\textbf{BSMF4 (row 8 bit + 4-bit code, block 8)} & 0.50 & 43.7 & 56.3 & 2.8 & 35.2 \\
+MXFP8 (E8M0, block 32) & 0.25 & 48.7 & 51.2 & 18.5 & 43.5 \\
+\textbf{BSMF6 (row 8 bit + 4-bit code, block 16)} & 0.25 & 30.2 & 69.8 & 10.1 & 46.0 \\
+\textbf{BSMF8 (row 8 bit + 4-bit code, block 16)} & 0.25 & 29.3 & 70.7 & 11.8 & 43.0 \\
+\bottomrule
+\end{tabular}

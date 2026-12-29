@@ -1,0 +1,14 @@
+# LaTeX build products
+*.aux
+*.log
+*.out
+*.blg
+*.bbl
+*.fls
+*.fdb_latexmk
+.arxiv-build/
+mf-arxiv.tar.gz
+__pycache__/
+# the model weights are not part of the repository (see README)
+model/
+*.safetensors

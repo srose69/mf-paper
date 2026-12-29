@@ -1,0 +1,6 @@
+# Python 3.12; the searches and the BSMF quantizer need a CUDA GPU (PyTorch with CUDA)
+numpy==2.4.4
+scipy==1.18.0
+torch==2.7.1
+safetensors==0.8.0
+matplotlib==3.11.0

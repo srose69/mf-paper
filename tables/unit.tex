@@ -1,0 +1,31 @@
+\begin{tabular}{lrr rr rr rr rr}
+\toprule
+ & & & \multicolumn{2}{c}{$N(0,1)$} & \multicolumn{2}{c}{GG} & \multicolumn{2}{c}{M1} & \multicolumn{2}{c}{M2} \\
+\cmidrule(lr){4-5}\cmidrule(lr){6-7}\cmidrule(lr){8-9}\cmidrule(lr){10-11}
+Format & Levels & largest node & SQNR & gap & SQNR & gap & SQNR & gap & SQNR & gap \\
+\midrule
+\textbf{MF4-U} & 15 & 4 & 17.48 & 2.21 & 16.47 & 1.64 & 12.42 & 3.44 & 11.07 & 4.12 \\
+FP4 E2M1 & 15 & 6 & 18.96 & 0.73 & 17.11 & 1.01 & 14.66 & 1.21 & 12.15 & 3.04 \\
+\textbf{MF4-Q$^{*}$} & 15 & -- & \underline{19.59} & \underline{0.10} & \underline{17.91} & \underline{0.20} & \underline{15.35} & \underline{0.52} & \underline{14.44} & \underline{0.75} \\
+\midrule
+FP6 E3M2 & 63 & 28 & 25.54 & 6.23 & 25.55 & 4.58 & 25.46 & 2.36 & 25.33 & 1.80 \\
+\textbf{MF6-U} & 63 & 5.25 & 28.70 & 3.08 & 28.12 & 2.01 & 22.42 & 5.40 & 20.43 & 6.71 \\
+FP6 E2M3 & 63 & 7.5 & 30.81 & 0.96 & 28.07 & 2.06 & 22.85 & 4.97 & 22.36 & 4.78 \\
+\textbf{MF6-Q$^{*}$} & 63 & -- & \underline{31.48} & \underline{0.29} & \underline{29.81} & \underline{0.32} & \underline{27.34} & \underline{0.48} & \underline{26.13} & \underline{1.01} \\
+\midrule
+FP8 E5M2 & 247 & 57344 & 25.54 & 18.00 & 25.56 & 16.33 & 25.56 & 14.01 & 25.56 & 13.33 \\
+FP8 E4M3 & 253 & 448 & 31.52 & 12.23 & 31.54 & 10.56 & 31.54 & 8.24 & 31.54 & 7.56 \\
+posit8 es=2 & 255 & $1.68\times10^{7}$ & 31.52 & 12.30 & 31.54 & 10.63 & 31.53 & 8.32 & 31.52 & 7.64 \\
+posit8 es=1 & 255 & 4096 & 37.47 & 6.35 & 37.16 & 5.00 & 36.40 & 3.45 & 35.94 & 3.22 \\
+posit8 es=0 & 255 & 64 & 40.33 & 3.49 & 39.75 & 2.41 & 37.36 & 2.49 & 34.88 & 4.28 \\
+\textbf{MF8-U} & 255 & 5.6875 & 40.59 & 3.23 & 38.16 & 4.00 & 32.11 & 7.73 & 28.84 & 10.33 \\
+\textbf{MF8-Q$^{*}$} & 255 & -- & \underline{43.52} & \underline{0.30} & \underline{41.88} & \underline{0.28} & \underline{39.44} & \underline{0.41} & \underline{38.21} & \underline{0.95} \\
+\midrule
+BF16 & 65\,279 & $3.39\times10^{38}$ & 55.59 & 36.36 & 55.60 & 34.68 & 55.60 & 32.37 & 55.60 & 31.69 \\
+FP16 & 63\,487 & 65504 & 73.65 & 18.06 & 73.67 & 16.38 & 73.67 & 14.07 & 73.67 & 13.38 \\
+posit16 es=2 & 65\,535 & $7.21\times10^{16}$ & 79.67 & 12.31 & 79.69 & 10.64 & 79.68 & 8.33 & 79.67 & 7.65 \\
+posit16 es=1 & 65\,535 & $2.68\times10^{8}$ & 85.62 & 6.36 & 85.33 & 5.00 & 84.55 & 3.46 & 84.10 & 3.23 \\
+\textbf{MF16-U} & 65\,535 & 5.87476 & 88.01 & 3.98 & 82.69 & 7.64 & 71.00 & 17.01 & 71.00 & 16.33 \\
+\textbf{MF16-Q$^{*}$} & 65\,535 & -- & \underline{91.73} & \underline{0.25} & \underline{90.07} & \underline{0.26} & \underline{87.75} & \underline{0.26} & \underline{87.06} & \underline{0.26} \\
+\bottomrule
+\end{tabular}
